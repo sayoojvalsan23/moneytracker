@@ -362,25 +362,24 @@ private fun AccountCard(account: AccountSummary) {
                 )
             }
             Text("Spent: ${formatInr(account.totalSpent)}", style = MaterialTheme.typography.bodyMedium, color = CoralDebit)
-            if (account.estimatedBalance != null) {
-                val dateLabel = account.latestBalanceTimestamp?.let { ts ->
-                    java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()).format(java.util.Date(ts))
-                }
+            val isBalanceFresh = account.latestBalance != null &&
+                account.latestBalanceTimestamp != null &&
+                (System.currentTimeMillis() - account.latestBalanceTimestamp) <= 48L * 60 * 60 * 1000
+            if (isBalanceFresh) {
+                val dateLabel = java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault())
+                    .format(java.util.Date(account.latestBalanceTimestamp!!))
                 Text(
-                    text = "Est. Bal: ${formatInr(account.estimatedBalance)}",
+                    text = "Bal ($dateLabel): ${formatInr(account.latestBalance!!)}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MintCredit
                 )
-                if (account.latestBalance != null && kotlin.math.abs(account.estimatedBalance - account.latestBalance) >= 1.0) {
-                    Text(
-                        text = "SMS Bal (${dateLabel ?: ""}): ${formatInr(account.latestBalance)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             } else {
-                Text("${account.transactionCount} transactions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${account.transactionCount} tracked txns",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
