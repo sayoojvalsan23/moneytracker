@@ -417,10 +417,25 @@ object OnDeviceCategoryModel {
             "cred" to 0.95, "credit card payment" to 1.0, "card bill" to 0.95, "cc payment" to 1.0,
             "credit card bill" to 1.0, "amex payment" to 0.95, "autopay card" to 0.95
         ),
-        "Education" to listOf(
-            "school" to 0.95, "college" to 0.95, "university" to 0.95, "tuition" to 0.95,
-            "udemy" to 0.95, "coursera" to 0.95, "unacademy" to 0.95, "byju" to 0.95,
-            "vedantu" to 0.95, "upgard" to 0.95, "education" to 0.95, "school fees" to 1.0
+        "Kids & Education" to listOf(
+            "school" to 0.95, "college" to 0.95, "university" to 0.95, "tuition" to 1.0,
+            "tution" to 1.0, "coaching" to 0.95, "daycare" to 0.95, "preschool" to 0.95,
+            "kindergarten" to 0.95, "academy" to 0.9, "swimming" to 0.9, "karate" to 0.95,
+            "taekwondo" to 0.95, "dance class" to 0.95, "music class" to 0.95, "chess" to 0.85,
+            "skating" to 0.9, "firstcry" to 1.0, "hamleys" to 0.95, "toy" to 0.85,
+            "kids" to 0.9, "children" to 0.9, "udemy" to 0.95, "coursera" to 0.95,
+            "unacademy" to 0.95, "byju" to 0.95, "vedantu" to 0.95, "education" to 0.95,
+            "school fees" to 1.0, "allen" to 0.9, "kumon" to 0.95
+        ),
+        "Domestic & Services" to listOf(
+            "urban company" to 1.0, "urbanclap" to 1.0, "maid" to 0.95, "cook" to 0.85,
+            "driver" to 0.9, "laundry" to 0.95, "dry clean" to 0.95, "plumber" to 0.95,
+            "electrician" to 0.95, "carpenter" to 0.95, "pest control" to 0.95,
+            "housekeeping" to 0.95, "salon" to 0.9, "barber" to 0.9, "tailor" to 0.9
+        ),
+        "Family & Gifts" to listOf(
+            "fnp" to 0.95, "ferns n petals" to 1.0, "igp" to 0.9, "gift" to 0.85,
+            "flowers" to 0.85, "charity" to 0.95, "donation" to 0.95, "temple" to 0.9
         ),
         "Taxes & Govt" to listOf(
             "income tax" to 1.0, "nsdl" to 0.95, "cbdt" to 1.0, "gst" to 0.9, "challan" to 0.95,
