@@ -321,6 +321,10 @@ object DeltaAndAgentEngine {
 
         // Check if asking about a specific category
         val catKeywords = mapOf(
+            "home loan" to "Home Loan & Rent", "rent" to "Home Loan & Rent", "mortgage" to "Home Loan & Rent",
+            "emi" to "Auto & Loan EMI", "loan" to "Auto & Loan EMI", "auto" to "Auto & Loan EMI",
+            "insurance" to "Insurance", "lic" to "Insurance", "credit card" to "Credit Card Bill", "cred" to "Credit Card Bill",
+            "education" to "Education", "school" to "Education", "tax" to "Taxes & Govt", "atm" to "Cash & ATM", "cash" to "Cash & ATM",
             "food" to "Food & Dining", "dining" to "Food & Dining", "swiggy" to "Food & Dining", "zomato" to "Food & Dining",
             "grocer" to "Groceries", "shop" to "Shopping", "travel" to "Travel & Fuel", "fuel" to "Travel & Fuel",
             "bill" to "Bills & Utilities", "subscri" to "Subscriptions", "health" to "Health", "invest" to "Investments",

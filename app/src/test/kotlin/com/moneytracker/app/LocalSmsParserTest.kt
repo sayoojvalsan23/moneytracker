@@ -86,6 +86,19 @@ class LocalSmsParserTest {
     }
 
     @Test
+    fun categorizesHomeLoanAndAutoEmi() {
+        val homeSms = "ICICI Bank Acct XX743 debited for Rs 48,500.00 on 05-Nov-26 towards ICICI HOME LOAN EMI."
+        val homeTx = LocalSmsParser.parse("VM-ICICIB", homeSms, 1_764_000_000_000L)
+        assertNotNull(homeTx)
+        assertEquals("Home Loan & Rent", homeTx!!.category)
+
+        val autoSms = "ICICI Bank Acct XX743 debited for Rs 18,200.00 on 10-Nov-26 Info: NACH/HDFC AUTO LOAN EMI."
+        val autoTx = LocalSmsParser.parse("VM-ICICIB", autoSms, 1_764_000_000_000L)
+        assertNotNull(autoTx)
+        assertEquals("Auto & Loan EMI", autoTx!!.category)
+    }
+
+    @Test
     fun generatesDeterministicIdForDeduplication() {
         val sms = "ICICI Bank Acct XX482 debited for Rs 380.00 on 21-Nov-26; UBER INDIA credited. UPI:432510293344."
         val tx1 = LocalSmsParser.parse("VM-ICICIB", sms, 1_764_000_000_000L)

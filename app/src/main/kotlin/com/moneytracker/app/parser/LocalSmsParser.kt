@@ -394,6 +394,42 @@ object LocalSmsParser {
 object OnDeviceCategoryModel {
 
     private val categoryLexicon: Map<String, List<Pair<String, Double>>> = mapOf(
+        "Home Loan & Rent" to listOf(
+            "home loan" to 1.0, "housing loan" to 1.0, "housing finance" to 1.0, "lichfl" to 1.0,
+            "hdfc ltd" to 0.95, "bajaj housing" to 1.0, "pnb housing" to 1.0, "icici home" to 1.0,
+            "sbi home" to 1.0, "rent" to 0.95, "nobroker" to 0.95, "mygate" to 0.95,
+            "adda" to 0.9, "society" to 0.85, "maintenance" to 0.85, "mortgage" to 1.0
+        ),
+        "Auto & Loan EMI" to listOf(
+            "auto loan" to 1.0, "car loan" to 1.0, "vehicle loan" to 1.0, "bike loan" to 1.0,
+            "two wheeler" to 0.95, "personal loan" to 1.0, "loan emi" to 1.0, "emi" to 0.92,
+            "nach" to 0.88, "ecs" to 0.85, "bajaj finserv" to 0.95, "tata capital" to 0.95,
+            "hdb financial" to 0.95, "mahindra finance" to 0.95, "chola" to 0.9,
+            "loan" to 0.88, "instalment" to 0.9, "installment" to 0.9
+        ),
+        "Insurance" to listOf(
+            "insurance" to 1.0, "lic" to 0.95, "icici lombard" to 1.0, "icici prudential" to 1.0,
+            "hdfc ergo" to 1.0, "hdfc life" to 1.0, "sbi life" to 1.0, "max life" to 1.0,
+            "star health" to 1.0, "niva bupa" to 1.0, "care health" to 1.0, "acko" to 1.0,
+            "digit insurance" to 1.0, "policybazaar" to 1.0, "premium" to 0.85, "bajaj allianz" to 1.0
+        ),
+        "Credit Card Bill" to listOf(
+            "cred" to 0.95, "credit card payment" to 1.0, "card bill" to 0.95, "cc payment" to 1.0,
+            "credit card bill" to 1.0, "amex payment" to 0.95, "autopay card" to 0.95
+        ),
+        "Education" to listOf(
+            "school" to 0.95, "college" to 0.95, "university" to 0.95, "tuition" to 0.95,
+            "udemy" to 0.95, "coursera" to 0.95, "unacademy" to 0.95, "byju" to 0.95,
+            "vedantu" to 0.95, "upgard" to 0.95, "education" to 0.95, "school fees" to 1.0
+        ),
+        "Taxes & Govt" to listOf(
+            "income tax" to 1.0, "nsdl" to 0.95, "cbdt" to 1.0, "gst" to 0.9, "challan" to 0.95,
+            "rto" to 0.95, "property tax" to 1.0, "municipal" to 0.9, "passport" to 0.95,
+            "parivahan" to 0.95, "vahan" to 0.95, "govt" to 0.85
+        ),
+        "Cash & ATM" to listOf(
+            "atm" to 1.0, "cash withdrawal" to 1.0, "nfs/cash" to 1.0
+        ),
         "Food & Dining" to listOf(
             "swiggy" to 1.0, "zomato" to 1.0, "dominos" to 0.95, "domino" to 0.95,
             "mcdonald" to 0.95, "kfc" to 0.95, "starbucks" to 0.95, "cafe" to 0.85,
@@ -425,8 +461,7 @@ object OnDeviceCategoryModel {
             "airtel" to 0.95, "jio" to 0.9, "vodafone" to 0.9, "vi " to 0.8,
             "bescom" to 0.95, "electricity" to 0.95, "power" to 0.8, "broadband" to 0.95,
             "act fibernet" to 0.95, "tata play" to 0.95, "gas" to 0.85, "water" to 0.8,
-            "recharge" to 0.9, "billdesk" to 0.85, "bbps" to 0.9, "cred" to 0.9,
-            "rent" to 0.9, "nobroker" to 0.9, "maintenance" to 0.85
+            "recharge" to 0.9, "billdesk" to 0.85, "bbps" to 0.9
         ),
         "Subscriptions" to listOf(
             "netflix" to 1.0, "spotify" to 1.0, "youtube" to 0.95, "prime" to 0.85,
@@ -491,7 +526,7 @@ object OnDeviceCategoryModel {
 
         return when (rail) {
             PaymentRail.NEFT_IMPS, PaymentRail.UPI -> "Transfers" to 0.65
-            PaymentRail.ATM -> "Other" to 0.75
+            PaymentRail.ATM -> "Cash & ATM" to 0.92
             else -> "Other" to 0.55
         }
     }

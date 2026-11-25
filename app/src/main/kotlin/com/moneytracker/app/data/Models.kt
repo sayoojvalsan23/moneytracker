@@ -202,16 +202,23 @@ data class MerchantSummary(
 
 object SpendCategories {
     val all = listOf(
+        "Home Loan & Rent",
+        "Auto & Loan EMI",
+        "Insurance",
+        "Credit Card Bill",
+        "Bills & Utilities",
         "Food & Dining",
         "Groceries",
         "Shopping",
         "Travel & Fuel",
-        "Bills & Utilities",
         "Subscriptions",
-        "Transfers",
-        "Entertainment",
-        "Health",
         "Investments",
+        "Health",
+        "Education",
+        "Entertainment",
+        "Taxes & Govt",
+        "Cash & ATM",
+        "Transfers",
         "Income",
         "Other"
     )
