@@ -129,6 +129,9 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                             permissionLauncher.launch(perms)
                         }
                     },
+                    onStartCalibration = vm::startFiveSmsCalibration,
+                    onAnswerCalibration = vm::answerCalibration,
+                    onSkipCalibration = vm::skipCalibration,
                     onLoadSampleData = { vm.loadSampleIciciData() },
                     onCategoryClick = { cat ->
                         vm.setCategoryFilter(cat)
@@ -142,7 +145,8 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                     onBankFilter = vm::setBankFilter,
                     onTypeFilter = vm::setTypeFilter,
                     onCategoryFilter = vm::setCategoryFilter,
-                    onUpdateCategory = vm::updateCategory
+                    onUpdateCategory = vm::updateCategory,
+                    onTeachModel = vm::teachModelFeedback
                 )
 
                 2 -> InsightsScreen(

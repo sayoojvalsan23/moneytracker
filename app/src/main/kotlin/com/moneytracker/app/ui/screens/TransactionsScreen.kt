@@ -41,6 +41,7 @@ import com.moneytracker.app.data.SpendCategories
 import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.TransactionType
 import com.moneytracker.app.data.formatInr
+import com.moneytracker.app.parser.FeedbackLabel
 import com.moneytracker.app.ui.MoneyTrackerUiState
 import com.moneytracker.app.ui.theme.CoralDebit
 import com.moneytracker.app.ui.theme.MintCredit
@@ -56,7 +57,8 @@ fun TransactionsScreen(
     onBankFilter: (String?) -> Unit,
     onTypeFilter: (TransactionType?) -> Unit,
     onCategoryFilter: (String?) -> Unit,
-    onUpdateCategory: (Transaction, String) -> Unit
+    onUpdateCategory: (Transaction, String) -> Unit,
+    onTeachModel: (Transaction, FeedbackLabel) -> Unit
 ) {
     var selectedTx by remember { mutableStateOf<Transaction?>(null) }
     val dateFormatter = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
@@ -191,6 +193,34 @@ fun TransactionsScreen(
                 )
                 if (tx.balanceAfter != null) {
                     Text("Balance after: ${formatInr(tx.balanceAfter)}", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                Text("Teach On-Device AI (saved to Gemini Nano prompt)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = tx.type == TransactionType.DEBIT,
+                        onClick = {
+                            onTeachModel(tx, FeedbackLabel.DEBIT)
+                            selectedTx = tx.copy(type = TransactionType.DEBIT, confidence = 1.0)
+                        },
+                        label = { Text("✓ Valid Debit") }
+                    )
+                    FilterChip(
+                        selected = tx.type == TransactionType.CREDIT,
+                        onClick = {
+                            onTeachModel(tx, FeedbackLabel.CREDIT)
+                            selectedTx = tx.copy(type = TransactionType.CREDIT, confidence = 1.0)
+                        },
+                        label = { Text("✓ Valid Credit") }
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            onTeachModel(tx, FeedbackLabel.IGNORE)
+                            selectedTx = null
+                        },
+                        label = { Text("✕ Promo / Ignore") }
+                    )
                 }
 
                 Text("Change Category (syncs to Firestore)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.moneytracker.app.data.AccountSummary
 import com.moneytracker.app.data.CategorySummary
 import com.moneytracker.app.data.SyncState
+import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.formatInr
+import com.moneytracker.app.parser.FeedbackLabel
 import com.moneytracker.app.ui.MoneyTrackerUiState
 import com.moneytracker.app.ui.theme.CoralDebit
 import com.moneytracker.app.ui.theme.MintCredit
@@ -55,6 +57,9 @@ fun OverviewScreen(
     state: MoneyTrackerUiState,
     hasSmsPermission: Boolean,
     onRequestScanSms: () -> Unit,
+    onStartCalibration: () -> Unit,
+    onAnswerCalibration: (Transaction, FeedbackLabel) -> Unit,
+    onSkipCalibration: () -> Unit,
     onLoadSampleData: () -> Unit,
     onCategoryClick: (String) -> Unit
 ) {
@@ -179,7 +184,7 @@ fun OverviewScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onRequestScanSms,
                             enabled = !state.scanProgress.isScanning,
@@ -187,12 +192,84 @@ fun OverviewScreen(
                         ) {
                             Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (hasSmsPermission) "Scan All SMS" else "Allow & Scan SMS")
+                            Text(if (hasSmsPermission) "Scan All SMS" else "Allow & Scan")
                         }
-                        if (state.transactions.isEmpty()) {
+                        if (hasSmsPermission) {
+                            OutlinedButton(
+                                onClick = onStartCalibration,
+                                enabled = !state.scanProgress.isScanning
+                            ) {
+                                Text("Calibrate (5)")
+                            }
+                        } else if (state.transactions.isEmpty()) {
                             OutlinedButton(onClick = onLoadSampleData) {
                                 Text("Sample ICICI")
                             }
+                        }
+                    }
+                    if (state.learnedExamplesCount > 0) {
+                        Text(
+                            text = "✓ ${state.learnedExamplesCount} user-taught example(s) active in Gemini Nano prompt",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MintCredit
+                        )
+                    }
+                }
+            }
+        }
+
+        // Interactive 5-Question AI Calibration Card
+        val currentCal = state.calibrationQueue.firstOrNull()
+        if (currentCal != null) {
+            item {
+                val step = (state.calibrationTotal - state.calibrationQueue.size + 1).coerceAtLeast(1)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Train AI ($step of ${state.calibrationTotal})", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Skip",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable(onClick = onSkipCalibration)
+                            )
+                        }
+                        Text(
+                            text = "Is this a real transaction? (${currentCal.sender})",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Text(
+                                text = currentCal.rawSms.take(220),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Text(
+                            text = "Model guess: ${formatInr(currentCal.amount)} • ${currentCal.type} • ${currentCal.merchant} (${currentCal.category})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.DEBIT) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Debit") }
+                            Button(
+                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.CREDIT) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Credit") }
+                            OutlinedButton(
+                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.IGNORE) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Promo") }
                         }
                     }
                 }

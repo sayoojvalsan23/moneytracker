@@ -13,6 +13,8 @@ import com.moneytracker.app.data.SpendDelta
 import com.moneytracker.app.data.SyncState
 import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.TransactionType
+import com.moneytracker.app.parser.FeedbackLabel
+import com.moneytracker.app.parser.LearnedExample
 import com.moneytracker.app.parser.LocalLlmBackend
 import com.moneytracker.app.parser.LocalSmsParser
 import com.moneytracker.app.parser.OnDeviceLlmEngine
@@ -53,6 +55,9 @@ data class MoneyTrackerUiState(
     val syncMessage: String = "Connecting to Firebase...",
     val localLlmBackend: LocalLlmBackend = LocalLlmBackend.RULES_ONLY,
     val localLlmStatus: String = "Checking Gemini Nano...",
+    val learnedExamplesCount: Int = 0,
+    val calibrationQueue: List<Transaction> = emptyList(),
+    val calibrationTotal: Int = 0,
     val statusBanner: String? = null,
     val qaHistory: List<QaMessage> = emptyList()
 )
@@ -74,6 +79,9 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
     private val categoryFilterFlow = MutableStateFlow<String?>(null)
     private val statusBannerFlow = MutableStateFlow<String?>(null)
     private val qaHistoryFlow = MutableStateFlow<List<QaMessage>>(emptyList())
+    private val calibrationQueueFlow = MutableStateFlow<List<Transaction>>(emptyList())
+    private val calibrationTotalFlow = MutableStateFlow(0)
+    private val learnedCountFlow = MutableStateFlow(localLlm.feedbackStore.getAll().size)
 
     private var currentUid: String? = null
 
@@ -87,8 +95,11 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         combine(repository.syncState, repository.syncMessage, statusBannerFlow, qaHistoryFlow) { st, msg, banner, qa ->
             Quad(st, msg, banner, qa)
         },
-        combine(localLlm.backend, localLlm.statusLabel) { b, l -> b to l }
-    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel) ->
+        combine(localLlm.backend, localLlm.statusLabel, calibrationQueueFlow, calibrationTotalFlow) { b, l, q, t ->
+            Quad(b, l, q, t)
+        },
+        learnedCountFlow
+    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel, calQueue, calTotal), learnedCount ->
         val startOfMonth = Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
             set(Calendar.HOUR_OF_DAY, 0)
@@ -179,6 +190,9 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             syncMessage = syncMsg,
             localLlmBackend = llmBackend,
             localLlmStatus = llmLabel,
+            learnedExamplesCount = learnedCount,
+            calibrationQueue = calQueue,
+            calibrationTotal = calTotal,
             statusBanner = banner,
             qaHistory = qa
         )
@@ -276,6 +290,97 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
     fun updateCategory(tx: Transaction, newCategory: String) {
         viewModelScope.launch {
             repository.updateTransactionCategory(currentUid, tx, newCategory)
+            localLlm.feedbackStore.record(
+                LearnedExample(
+                    sender = tx.sender,
+                    smsSnippet = tx.rawSms.take(160),
+                    label = if (tx.type == TransactionType.CREDIT) FeedbackLabel.CREDIT else FeedbackLabel.DEBIT,
+                    merchant = tx.merchant,
+                    category = newCategory
+                )
+            )
+        }
+    }
+
+    /**
+     * Human-in-the-loop Active Learning: user confirms Debit / Credit or marks SMS as Promo/Ignore.
+     * Saved to [FeedbackMemoryStore] and injected into Gemini Nano's few-shot prompt on future runs.
+     */
+    /**
+     * Picks up to 5 representative / low-confidence SMS from the inbox so the user can
+     * quickly confirm Debit / Credit / Promo before running the full Gemini Nano scan.
+     */
+    fun startFiveSmsCalibration() {
+        viewModelScope.launch {
+            statusBannerFlow.value = "Picking 5 sample SMS to calibrate your AI model..."
+            val quickSample = scanner.scanAllInbox(llmEngine = null)
+            val diverse = quickSample
+                .sortedBy { it.confidence }
+                .distinctBy { "${it.sender}|${it.bank}|${it.type}" }
+                .take(5)
+                .ifEmpty { quickSample.take(5) }
+            if (diverse.isEmpty()) {
+                statusBannerFlow.value = "No candidate bank SMS found to calibrate."
+            } else {
+                calibrationQueueFlow.value = diverse
+                calibrationTotalFlow.value = diverse.size
+            }
+        }
+    }
+
+    fun answerCalibration(tx: Transaction, label: FeedbackLabel) {
+        viewModelScope.launch {
+            localLlm.feedbackStore.record(
+                LearnedExample(
+                    sender = tx.sender,
+                    smsSnippet = tx.rawSms.take(160),
+                    label = label,
+                    merchant = tx.merchant,
+                    category = tx.category
+                )
+            )
+            learnedCountFlow.value = localLlm.feedbackStore.getAll().size
+            val remaining = calibrationQueueFlow.value.drop(1)
+            calibrationQueueFlow.value = remaining
+            if (remaining.isEmpty()) {
+                calibrationTotalFlow.value = 0
+                statusBannerFlow.value = "Calibration complete! Running full Gemini Nano scan with your examples..."
+                scanAllSmsInbox()
+            }
+        }
+    }
+
+    fun skipCalibration() {
+        calibrationQueueFlow.value = emptyList()
+        calibrationTotalFlow.value = 0
+    }
+
+    fun teachModelFeedback(tx: Transaction, label: FeedbackLabel) {
+        viewModelScope.launch {
+            localLlm.feedbackStore.record(
+                LearnedExample(
+                    sender = tx.sender,
+                    smsSnippet = tx.rawSms.take(160),
+                    label = label,
+                    merchant = tx.merchant,
+                    category = tx.category
+                )
+            )
+            learnedCountFlow.value = localLlm.feedbackStore.getAll().size
+            when (label) {
+                FeedbackLabel.IGNORE -> {
+                    repository.deleteTransaction(currentUid, tx.id)
+                    statusBannerFlow.value = "Removed & taught model to ignore similar promo/non-tx SMS."
+                }
+                FeedbackLabel.DEBIT -> {
+                    repository.updateTransaction(currentUid, tx.copy(type = TransactionType.DEBIT, confidence = 1.0))
+                    statusBannerFlow.value = "Confirmed DEBIT & saved as few-shot example for Gemini Nano."
+                }
+                FeedbackLabel.CREDIT -> {
+                    repository.updateTransaction(currentUid, tx.copy(type = TransactionType.CREDIT, confidence = 1.0))
+                    statusBannerFlow.value = "Confirmed CREDIT & saved as few-shot example for Gemini Nano."
+                }
+            }
         }
     }
 

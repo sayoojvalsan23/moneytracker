@@ -38,6 +38,7 @@ class OnDeviceLlmEngine(private val context: Context) {
 
     private var geminiNano: GenerativeModel? = null
     private var mediaPipeLlm: LlmInference? = null
+    val feedbackStore = FeedbackMemoryStore(context)
 
     private val _backend = MutableStateFlow(LocalLlmBackend.RULES_ONLY)
     val backend: StateFlow<LocalLlmBackend> = _backend.asStateFlow()
@@ -152,13 +153,14 @@ class OnDeviceLlmEngine(private val context: Context) {
 
         val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
         val categories = SpendCategories.all.joinToString(", ")
+        val learnedBlock = feedbackStore.buildFewShotPromptBlock()
         val prompt = """
             You extract Indian bank SMS transactions.
             CRITICAL RULES:
             1. Extract ONLY the actual spent/debited/credited transaction amount and its 3-letter currency (INR, VND, USD, EUR, GBP, AED, SGD, THB, JPY, etc.).
             2. NEVER use "Avl Lmt", "Avail Limit", "Available Limit", "Avl Bal", "Available Balance", or "Credit Limit" as the amount!
             3. If this SMS is NOT a completed money debit/credit — including ANY marketing promo, sale, discount, coupon, minimum purchase offer, OTP, bill reminder, limit update, or failed txn — reply ONLY: {"is_tx":false}
-            4. Categories: [$categories]
+            4. Categories: [$categories]$learnedBlock
             SMS: "${cleanBody.take(360)}"
             Reply ONLY valid JSON:
             {"is_tx":true,"amount":446000,"currency":"VND","type":"DEBIT","merchant":"Grab","category":"Travel & Fuel","bank":"ICICI"}

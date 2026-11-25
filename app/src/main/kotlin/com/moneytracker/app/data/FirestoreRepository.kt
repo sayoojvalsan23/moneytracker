@@ -181,6 +181,36 @@ class FirestoreRepository {
         return newItems.size
     }
 
+    suspend fun updateTransaction(uid: String?, updated: Transaction) {
+        localTransactions.value = localTransactions.value.map {
+            if (it.id == updated.id) updated else it
+        }
+        if (uid != null) {
+            runCatching {
+                db.collection("users")
+                    .document(uid)
+                    .collection("transactions")
+                    .document(updated.id)
+                    .set(updated.toFirestoreMap(), SetOptions.merge())
+                    .await()
+            }
+        }
+    }
+
+    suspend fun deleteTransaction(uid: String?, txId: String) {
+        localTransactions.value = localTransactions.value.filterNot { it.id == txId }
+        if (uid != null) {
+            runCatching {
+                db.collection("users")
+                    .document(uid)
+                    .collection("transactions")
+                    .document(txId)
+                    .delete()
+                    .await()
+            }
+        }
+    }
+
     suspend fun updateTransactionCategory(uid: String?, tx: Transaction, newCategory: String) {
         val updated = tx.copy(category = newCategory)
         localTransactions.value = localTransactions.value.map {
