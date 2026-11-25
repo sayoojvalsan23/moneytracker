@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -41,6 +43,7 @@ class OnDeviceLlmEngine(private val context: Context) {
 
     private var geminiNano: GenerativeModel? = null
     private var mediaPipeLlm: LlmInference? = null
+    private val inferenceMutex = Mutex()
     val feedbackStore = FeedbackMemoryStore(context)
 
     private val _backend = MutableStateFlow(LocalLlmBackend.RULES_ONLY)
@@ -111,7 +114,8 @@ class OnDeviceLlmEngine(private val context: Context) {
                 _statusLabel.value = "Loading ${modelFile.name}..."
                 val options = LlmInference.LlmInferenceOptions.builder()
                     .setModelPath(modelFile.absolutePath)
-                    .setMaxTokens(256)
+                    .setMaxTokens(1024)
+                    .setPreferredBackend(LlmInference.Backend.CPU)
                     .build()
                 mediaPipeLlm = LlmInference.createFromOptions(context, options)
                 _backend.value = LocalLlmBackend.MEDIAPIPE_GEMMA
@@ -145,15 +149,19 @@ class OnDeviceLlmEngine(private val context: Context) {
     }
 
     private suspend fun generate(prompt: String): String? = withContext(Dispatchers.IO) {
-        geminiNano?.let { nano ->
-            return@withContext runCatching {
-                nano.generateContent(prompt).candidates.firstOrNull()?.text?.trim()
-            }.getOrNull()
+        // Guard against exceeding model KV cache (ekv1280) and serialize all native calls
+        val safePrompt = prompt.take(1800)
+        inferenceMutex.withLock {
+            geminiNano?.let { nano ->
+                return@withContext runCatching {
+                    nano.generateContent(safePrompt).candidates.firstOrNull()?.text?.trim()
+                }.getOrNull()
+            }
+            mediaPipeLlm?.let { mp ->
+                return@withContext runCatching { mp.generateResponse(safePrompt).trim() }.getOrNull()
+            }
+            return@withContext null
         }
-        mediaPipeLlm?.let { mp ->
-            return@withContext runCatching { mp.generateResponse(prompt).trim() }.getOrNull()
-        }
-        return@withContext null
     }
 
     /**
@@ -170,18 +178,13 @@ class OnDeviceLlmEngine(private val context: Context) {
         if (_backend.value == LocalLlmBackend.RULES_ONLY) return baseline
 
         val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
-        val categories = SpendCategories.all.joinToString(", ")
-        val learnedBlock = feedbackStore.buildFewShotPromptBlock(sender)
+        val learnedBlock = feedbackStore.buildFewShotPromptBlock(sender).take(450)
         val prompt = """
-            You extract Indian bank SMS transactions.
-            CRITICAL RULES:
-            1. Extract ONLY the actual spent/debited/credited transaction amount and its 3-letter currency (INR, VND, USD, EUR, GBP, AED, SGD, THB, JPY, etc.).
-            2. NEVER use "Avl Lmt", "Avail Limit", "Available Limit", "Avl Bal", "Available Balance", or "Credit Limit" as the amount!
-            3. If this SMS is NOT a completed money debit/credit — including ANY marketing promo, sale, discount, coupon, minimum purchase offer, OTP, bill reminder, limit update, or failed txn — reply ONLY: {"is_tx":false}
-            4. Categories: [$categories]$learnedBlock
-            SMS: "${cleanBody.take(360)}"
-            Reply ONLY valid JSON:
-            {"is_tx":true,"amount":446000,"currency":"VND","type":"DEBIT","merchant":"Grab","category":"Travel & Fuel","bank":"ICICI"}
+Extract bank SMS JSON. Never use Avl Lmt or Avl Bal as amount. For promos/OTPs reply {"is_tx":false}.
+$learnedBlock
+SMS: "${cleanBody.take(240)}"
+JSON: {"is_tx":true,"amount":450,"currency":"INR","type":"DEBIT","merchant":"Swiggy","category":"Food & Dining","bank":"ICICI"}
+Reply JSON only:
         """.trimIndent()
 
         val raw = generate(prompt) ?: return baseline
