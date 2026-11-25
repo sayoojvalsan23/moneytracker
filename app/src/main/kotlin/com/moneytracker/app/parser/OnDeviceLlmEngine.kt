@@ -8,8 +8,10 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
 import com.moneytracker.app.data.ParserSource
+import com.moneytracker.app.data.PaymentRail
 import com.moneytracker.app.data.SpendCategories
 import com.moneytracker.app.data.Transaction
+import com.moneytracker.app.data.TransactionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 
 enum class LocalLlmBackend {
     GEMINI_NANO,
@@ -28,7 +32,7 @@ enum class LocalLlmBackend {
  * Real On-Device Local AI Engine with automatic 2-tier neural fallback:
  *   1. Google Gemini Nano via ML Kit GenAI Prompt API (AICore — Pixel 8/9/10, S24/S25+, etc.)
  *   2. MediaPipe GenAI / LiteRT-LM (Gemma .task/.bin in /data/local/tmp/llm/ or app filesDir)
- *   3. Fast on-device deterministic + token classifier (always available on all devices)
+ *   3. Fast multi-currency deterministic parser fallback
  */
 class OnDeviceLlmEngine(private val context: Context) {
 
@@ -42,7 +46,6 @@ class OnDeviceLlmEngine(private val context: Context) {
     val statusLabel: StateFlow<String> = _statusLabel.asStateFlow()
 
     suspend fun initialize(): LocalLlmBackend = withContext(Dispatchers.IO) {
-        // Priority 1: Try Google Gemini Nano (ML Kit GenAI Prompt API)
         try {
             val client = Generation.getClient()
             when (client.checkStatus()) {
@@ -83,7 +86,6 @@ class OnDeviceLlmEngine(private val context: Context) {
             Log.i(TAG, "Gemini Nano check skipped: ${e.message}")
         }
 
-        // Priority 2: Try MediaPipe GenAI / LiteRT-LM local Gemma .task/.bin model
         val modelFile = findMediaPipeModelFile()
         if (modelFile != null) {
             try {
@@ -101,9 +103,8 @@ class OnDeviceLlmEngine(private val context: Context) {
             }
         }
 
-        // Fallback: Fast on-device rule + token classifier
         _backend.value = LocalLlmBackend.RULES_ONLY
-        _statusLabel.value = "Local Parser Active (Gemini Nano unsupported on this device; push Gemma .task to /data/local/tmp/llm/)"
+        _statusLabel.value = "Local Multi-Currency Parser Active (Gemini Nano unavailable)"
         return@withContext LocalLlmBackend.RULES_ONLY
     }
 
@@ -137,37 +138,94 @@ class OnDeviceLlmEngine(private val context: Context) {
     }
 
     /**
-     * Enriches ambiguous or low-confidence bank SMS transactions using Gemini Nano or MediaPipe Gemma.
+     * Full on-device LLM extraction for a bank/card/UPI SMS.
+     *
+     * Instructs Gemini Nano to:
+     *  - Extract ONLY the actual spent/credited transaction amount + its currency code (INR, VND, USD, etc.)
+     *  - NEVER extract Avl Lmt / Available Limit / Avl Bal / Credit Limit as the transaction amount
+     *  - Reject non-transaction SMS (OTPs, promos, bill reminders)
+     *  - Convert foreign currency cleanly to INR using [CurrencyConverter]
      */
-    suspend fun enrichTransaction(tx: Transaction): Transaction {
-        if (_backend.value == LocalLlmBackend.RULES_ONLY) return tx
+    suspend fun parseBankSmsWithLlm(sender: String, body: String, timestamp: Long): Transaction? {
+        val baseline = LocalSmsParser.parse(sender, body, timestamp)
+        if (_backend.value == LocalLlmBackend.RULES_ONLY) return baseline
+
+        val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
         val categories = SpendCategories.all.joinToString(", ")
         val prompt = """
-            Extract clean merchant name and category from this Indian bank SMS.
-            Categories: [$categories]
-            SMS: "${tx.rawSms.take(280)}"
-            Reply ONLY as compact JSON: {"merchant":"...","category":"..."}
+            You extract Indian bank SMS transactions.
+            CRITICAL RULES:
+            1. Extract ONLY the actual spent/debited/credited transaction amount and its 3-letter currency (INR, VND, USD, EUR, GBP, AED, SGD, THB, JPY, etc.).
+            2. NEVER use "Avl Lmt", "Avail Limit", "Available Limit", "Avl Bal", "Available Balance", or "Credit Limit" as the amount!
+            3. If this SMS is NOT a completed money debit/credit — including ANY marketing promo, sale, discount, coupon, minimum purchase offer, OTP, bill reminder, limit update, or failed txn — reply ONLY: {"is_tx":false}
+            4. Categories: [$categories]
+            SMS: "${cleanBody.take(360)}"
+            Reply ONLY valid JSON:
+            {"is_tx":true,"amount":446000,"currency":"VND","type":"DEBIT","merchant":"Grab","category":"Travel & Fuel","bank":"ICICI"}
         """.trimIndent()
 
-        val raw = generate(prompt) ?: return tx
+        val raw = generate(prompt) ?: return baseline
         return try {
             val start = raw.indexOf('{')
             val end = raw.lastIndexOf('}')
-            if (start >= 0 && end > start) {
-                val obj = JSONObject(raw.substring(start, end + 1))
-                val merchant = obj.optString("merchant").trim().ifBlank { tx.merchant }
-                val cat = obj.optString("category").trim().let { c ->
-                    SpendCategories.all.firstOrNull { it.equals(c, ignoreCase = true) } ?: tx.category
-                }
-                tx.copy(
-                    merchant = merchant.take(120),
-                    category = cat,
-                    parserSource = ParserSource.LOCAL_LLM,
-                    confidence = 0.95
-                )
-            } else tx
+            if (start < 0 || end <= start) return baseline
+
+            val obj = JSONObject(raw.substring(start, end + 1))
+            if (!obj.optBoolean("is_tx", true)) return null
+
+            val rawAmt = obj.optDouble("amount", Double.NaN)
+            val rawCurr = CurrencyConverter.normalizeCode(obj.optString("currency", "INR"))
+
+            // Safety guard: if the LLM accidentally returned an Avl Limit / Avl Balance value, fall back to baseline!
+            val limitOrBalanceVals = LocalSmsParser.extractLimitAndBalanceValues(cleanBody)
+            val llmGrabbedLimit = !rawAmt.isNaN() && limitOrBalanceVals.any { abs(it - rawAmt) < 0.01 }
+
+            val finalAmountInr = if (!rawAmt.isNaN() && rawAmt > 0.0 && !llmGrabbedLimit) {
+                CurrencyConverter.toInr(rawAmt, rawCurr)
+            } else {
+                baseline?.amount ?: return null
+            }
+            if (finalAmountInr <= 0.0 || finalAmountInr > 100_000_000.0) return baseline
+
+            val typeStr = obj.optString("type", baseline?.type?.name ?: "DEBIT").uppercase(Locale.ROOT)
+            val type = if (typeStr == "CREDIT") TransactionType.CREDIT else TransactionType.DEBIT
+
+            val llmMerchant = obj.optString("merchant").trim().ifBlank { baseline?.merchant ?: "Bank Transaction" }
+            val displayMerchant = if (!llmGrabbedLimit && CurrencyConverter.isForeign(rawCurr) && !llmMerchant.contains(rawCurr)) {
+                val formattedRaw = if (rawAmt == rawAmt.toLong().toDouble()) "%,d".format(Locale.US, rawAmt.toLong()) else "%,.2f".format(Locale.US, rawAmt)
+                "$llmMerchant ($rawCurr $formattedRaw)"
+            } else {
+                llmMerchant
+            }
+
+            val llmCategory = obj.optString("category").trim().let { c ->
+                SpendCategories.all.firstOrNull { it.equals(c, ignoreCase = true) } ?: baseline?.category ?: "Other"
+            }
+            val bank = obj.optString("bank").trim().ifBlank { baseline?.bank ?: LocalSmsParser.detectBank(sender, cleanBody) }
+            val rail = baseline?.paymentRail ?: LocalSmsParser.detectPaymentRail(cleanBody)
+
+            Transaction(
+                id = LocalSmsParser.generateStableId(sender, finalAmountInr, type.name, timestamp, cleanBody),
+                amount = finalAmountInr,
+                currency = "INR",
+                type = type,
+                merchant = displayMerchant.take(120),
+                rawMerchant = baseline?.rawMerchant ?: llmMerchant.take(200),
+                category = llmCategory,
+                bank = bank.take(40),
+                accountLast4 = baseline?.accountLast4 ?: "",
+                paymentRail = rail,
+                balanceAfter = baseline?.balanceAfter,
+                timestamp = timestamp,
+                sender = sender,
+                rawSms = cleanBody.take(1000),
+                parserSource = ParserSource.LOCAL_LLM,
+                confidence = 0.96,
+                createdAt = timestamp
+            )
         } catch (e: Exception) {
-            tx
+            Log.w(TAG, "Gemini Nano parse fallback to rules: ${e.message}")
+            baseline
         }
     }
 

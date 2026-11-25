@@ -127,6 +127,30 @@ class FirestoreRepository {
         }
     }
 
+    suspend fun clearAllTransactionsAndDeltas(uid: String?) {
+        localTransactions.value = emptyList()
+        localDeltas.value = emptyList()
+        if (uid == null) return
+
+        val userDoc = db.collection("users").document(uid)
+        runCatching {
+            val oldTxs = userDoc.collection("transactions").get().await()
+            oldTxs.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            val oldDeltas = userDoc.collection("deltas").get().await()
+            oldDeltas.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }.onFailure {
+            Log.w(TAG, "Clear old records failed: ${it.message}")
+        }
+    }
+
     suspend fun upsertTransactions(uid: String?, items: List<Transaction>): Int {
         if (items.isEmpty()) return 0
 

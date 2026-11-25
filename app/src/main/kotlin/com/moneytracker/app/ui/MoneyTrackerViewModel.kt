@@ -207,27 +207,32 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
     fun scanAllSmsInbox() {
         if (scanProgressFlow.value.isScanning) return
         viewModelScope.launch {
-            statusBannerFlow.value = "Scanning SMS inbox locally on-device..."
-            scanProgressFlow.value = ScanProgress(isScanning = true)
+            statusBannerFlow.value = "Running on-device AI scan on all bank SMS..."
+            scanProgressFlow.value = ScanProgress(isScanning = true, phaseLabel = "Preparing on-device AI...")
             try {
-                val rawParsed = scanner.scanAllInbox { progress ->
+                // Ensure Gemini Nano / local LLM is initialized before scanning
+                if (localLlm.backend.value == LocalLlmBackend.RULES_ONLY) {
+                    localLlm.initialize()
+                }
+                val parsed = scanner.scanAllInbox(llmEngine = localLlm) { progress ->
                     scanProgressFlow.value = progress
                 }
-                // Run real on-device Gemini Nano / MediaPipe Gemma on ambiguous/low-confidence SMS
-                val parsed = if (localLlm.backend.value != LocalLlmBackend.RULES_ONLY) {
-                    rawParsed.map { tx ->
-                        if (tx.confidence < 0.75 || tx.category == "Other") localLlm.enrichTransaction(tx) else tx
-                    }
-                } else rawParsed
-                val newCount = repository.upsertTransactions(currentUid, parsed)
+                // Replace old records so any previously misparsed Avl Limit entries are wiped cleanly
+                repository.clearAllTransactionsAndDeltas(currentUid)
+                repository.upsertTransactions(currentUid, parsed)
                 val allNow = transactionsFlow.value.ifEmpty { parsed }
                 val analysis = DeltaAndAgentEngine.runHolisticAnalysis(allNow)
                 repository.saveDeltasAndInsights(currentUid, analysis.deltas, analysis.insights)
 
+                val engineName = when (localLlm.backend.value) {
+                    LocalLlmBackend.GEMINI_NANO -> "Gemini Nano"
+                    LocalLlmBackend.MEDIAPIPE_GEMMA -> "MediaPipe Gemma"
+                    LocalLlmBackend.RULES_ONLY -> "Local Parser"
+                }
                 statusBannerFlow.value = if (parsed.isEmpty()) {
-                    "Scanned ${scanProgressFlow.value.scannedMessages} SMS — no bank transactions found."
+                    "Scan complete — no bank transactions found."
                 } else {
-                    "Synced ${parsed.size} bank txns ($newCount new) & ran multi-agent analysis."
+                    "$engineName extracted ${parsed.size} txns (INR converted) & updated Firestore."
                 }
             } catch (e: Exception) {
                 statusBannerFlow.value = "SMS scan failed: ${e.message}"

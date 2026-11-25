@@ -3,7 +3,9 @@ package com.moneytracker.app.sms
 import android.content.Context
 import android.provider.Telephony
 import com.moneytracker.app.data.Transaction
+import com.moneytracker.app.parser.LocalLlmBackend
 import com.moneytracker.app.parser.LocalSmsParser
+import com.moneytracker.app.parser.OnDeviceLlmEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -11,20 +13,28 @@ data class ScanProgress(
     val isScanning: Boolean = false,
     val scannedMessages: Int = 0,
     val totalMessages: Int = 0,
-    val matchedTransactions: Int = 0
+    val matchedTransactions: Int = 0,
+    val phaseLabel: String = ""
+)
+
+data class RawSms(
+    val sender: String,
+    val body: String,
+    val timestamp: Long
 )
 
 class SmsInboxScanner(private val context: Context) {
 
     /**
-     * Scans all existing SMS messages in the Android inbox locally on-device
-     * and parses bank/UPI/card transactions via [LocalSmsParser].
+     * Scans all existing SMS messages in the Android inbox, filters financial candidates,
+     * and routes EVERY candidate bank SMS through [OnDeviceLlmEngine] (Gemini Nano / MediaPipe)
+     * when available, with multi-currency FX conversion and Avl-Limit protection.
      */
     suspend fun scanAllInbox(
+        llmEngine: OnDeviceLlmEngine? = null,
         onProgress: (ScanProgress) -> Unit = {}
     ): List<Transaction> = withContext(Dispatchers.IO) {
-        val parsed = mutableListOf<Transaction>()
-        val seenIds = HashSet<String>()
+        val candidates = mutableListOf<RawSms>()
 
         val projection = arrayOf(
             Telephony.Sms.ADDRESS,
@@ -50,22 +60,52 @@ class SmsInboxScanner(private val context: Context) {
                 val body = cursor.getString(bodyIdx) ?: ""
                 val date = cursor.getLong(dateIdx)
 
-                val tx = LocalSmsParser.parse(sender, body, date)
-                if (tx != null && seenIds.add(tx.id)) {
-                    parsed.add(tx)
+                if (LocalSmsParser.isCandidateBankSms(sender, body)) {
+                    candidates.add(RawSms(sender, body, date))
                 }
 
                 scanned++
-                if (scanned % 40 == 0 || scanned == total) {
+                if (scanned % 80 == 0 || scanned == total) {
                     onProgress(
                         ScanProgress(
-                            isScanning = scanned < total,
+                            isScanning = true,
                             scannedMessages = scanned,
                             totalMessages = total,
-                            matchedTransactions = parsed.size
+                            matchedTransactions = candidates.size,
+                            phaseLabel = "Filtering bank SMS ($scanned/$total)..."
                         )
                     )
                 }
+            }
+        }
+
+        val useLlm = llmEngine != null && llmEngine.backend.value != LocalLlmBackend.RULES_ONLY
+        val parsed = mutableListOf<Transaction>()
+        val seenIds = HashSet<String>()
+
+        candidates.forEachIndexed { idx, sms ->
+            val tx = if (useLlm) {
+                llmEngine!!.parseBankSmsWithLlm(sms.sender, sms.body, sms.timestamp)
+            } else {
+                LocalSmsParser.parse(sms.sender, sms.body, sms.timestamp)
+            }
+            if (tx != null && seenIds.add(tx.id)) {
+                parsed.add(tx)
+            }
+            if (useLlm || idx % 10 == 0 || idx == candidates.lastIndex) {
+                onProgress(
+                    ScanProgress(
+                        isScanning = idx < candidates.lastIndex,
+                        scannedMessages = idx + 1,
+                        totalMessages = candidates.size,
+                        matchedTransactions = parsed.size,
+                        phaseLabel = if (useLlm) {
+                            "Gemini Nano extracting ${idx + 1}/${candidates.size} bank SMS..."
+                        } else {
+                            "Parsing ${idx + 1}/${candidates.size} bank SMS..."
+                        }
+                    )
+                )
             }
         }
 

@@ -6,25 +6,89 @@ import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.TransactionType
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Tier-1 + Tier-2 On-Device Local Model for Indian Bank & UPI SMS parsing.
+ * Offline FX-to-INR converter for international card & travel SMS alerts.
+ */
+object CurrencyConverter {
+    // Approximate mid-market rates to INR
+    private val ratesToInr: Map<String, Double> = mapOf(
+        "INR" to 1.0,
+        "RS" to 1.0,
+        "₹" to 1.0,
+        "USD" to 84.5,
+        "EUR" to 91.0,
+        "GBP" to 107.0,
+        "AED" to 23.0,
+        "SGD" to 63.0,
+        "THB" to 2.45,
+        "VND" to 0.0033,
+        "JPY" to 0.55,
+        "AUD" to 55.0,
+        "CAD" to 61.0,
+        "CHF" to 96.0,
+        "MYR" to 19.0,
+        "IDR" to 0.0053,
+        "KRW" to 0.061,
+        "HKD" to 10.9,
+        "QAR" to 23.2,
+        "SAR" to 22.5,
+        "OMR" to 219.5,
+        "KWD" to 275.0,
+        "BHD" to 224.0,
+        "NZD" to 50.0,
+        "PHP" to 1.45,
+        "LKR" to 0.28,
+        "TRY" to 2.45,
+        "ZAR" to 4.65,
+        "CNY" to 11.7
+    )
+
+    fun normalizeCode(raw: String): String {
+        val u = raw.uppercase(Locale.ROOT).trim().trimEnd('.')
+        return when (u) {
+            "RS", "₹", "INR" -> "INR"
+            "$" -> "USD"
+            "€" -> "EUR"
+            "£" -> "GBP"
+            else -> u
+        }
+    }
+
+    fun toInr(amount: Double, currencyCode: String): Double {
+        val code = normalizeCode(currencyCode)
+        val rate = ratesToInr[code] ?: 1.0
+        return ((amount * rate) * 100.0).roundToInt() / 100.0
+    }
+
+    fun isForeign(currencyCode: String): Boolean = normalizeCode(currencyCode) != "INR"
+}
+
+/**
+ * Fast On-Device Pre-filter + Multi-Currency Indian Bank SMS Parser.
  *
- * Designed for ICICI, HDFC, SBI, Axis, Kotak, IDFC, IndusInd, Amex, and UPI alerts.
- * Runs 100% locally on-device with zero network calls and sub-millisecond latency.
+ * Strictly separates transaction amounts from Available Limit / Available Balance fields
+ * and converts foreign currencies (VND, USD, EUR, AED, SGD, THB, etc.) into INR.
  */
 object LocalSmsParser {
 
     private val spamOrIgnorePatterns = listOf(
         Regex("""\botp\b|\bone time password\b|\bverification code\b|\bdo not share\b""", RegexOption.IGNORE_CASE),
-        Regex("""\bdeclined\b|\bfailed\b|\brejected\b|\binsufficient\b|\bunsuccessful\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bdeclined\b|\bfailed\b|\brejected\b|\binsufficient\b|\bunsuccessful\b|\bcould not be processed\b""", RegexOption.IGNORE_CASE),
         Regex("""\bapply now\b|\bpre-?approved\b|\bloan offer\b|\bcashback offer\b|\bwin\b|\bcongratulations\b""", RegexOption.IGNORE_CASE),
-        Regex("""\bstatement is generated\b|\btotal amount due\b|\bminimum amount due\b|\bpayment due\b|\breminder\b""", RegexOption.IGNORE_CASE),
-        Regex("""\brequested\b.*\bmoney\b|\bcollect request\b|\bhas requested\b""", RegexOption.IGNORE_CASE)
+        Regex("""\bstatement is generated\b|\btotal amount due\b|\bminimum amount due\b|\bpayment due\b|\breminder\b|\bcredit limit.*increased\b|\blimit has been\b""", RegexOption.IGNORE_CASE),
+        Regex("""\brequested\b.*\bmoney\b|\bcollect request\b|\bhas requested\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(flat\s+\d+%|up\s*to\s+\d+%|%\s*off\b|off\s+on\b|use\s+code\b|coupon|mega\s+sale|flash\s+sale|for\s+sale|on\s+sale|shop\s+now|hurry|valid\s+till|min(?:imum)?\s+purchase|starting\s+at|free\s+delivery|avail\s+offer|exclusive\s+offer|limited\s+period|unsubscribe|t&c\s+apply)""", RegexOption.IGNORE_CASE)
+    )
+
+    private val bankContextMarker = Regex(
+        """\b(acct|a/c|account|card\s+xx|card\s+\*|credit\s+card|debit\s+card|upi|vpa|neft|imps|rtgs|atm|debited|credited|spent\s+on|withdrawn|avl\.?\s*bal|avl\.?\s*lmt|avail(?:able)?\s*limit)\b""",
+        RegexOption.IGNORE_CASE
     )
 
     private val debitKeywords = Regex(
-        """\b(debited|spent|paid|withdrawn|deducted|purchase|charged|sent|dr\.?|txn of|transaction of|used at)\b""",
+        """\b(debited|spent|paid|withdrawn|deducted|charged|sent|dr\.?|txn of|transaction of|used at|used for)\b""",
         RegexOption.IGNORE_CASE
     )
     private val creditKeywords = Regex(
@@ -32,85 +96,114 @@ object LocalSmsParser {
         RegexOption.IGNORE_CASE
     )
 
-    // Matches Rs. 1,234.50 | INR 450 | Rs 2,000 | ₹500.00
-    private val amountRegex = Regex(
-        """(?i)(?:rs\.?|inr|₹)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"""
+    // Captures Available Balance AND Available Limit / Credit Limit so they are NEVER misread as spend!
+    private val limitOrBalanceRegex = Regex(
+        """(?i)(?:avl\.?\s*(?:bal(?:ance)?|lmt|limit)|avail(?:able)?\s*(?:bal(?:ance)?|lmt|limit)|credit\s*limit|card\s*limit|total\s*limit|bal(?:ance)?|a/c\s*bal)\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹|[A-Z]{3})?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"""
     )
 
-    // Matches Avl Bal: INR 45,230.50 | Bal Rs 1234.00 | Available Balance Rs. 9000
-    private val balanceRegex = Regex(
+    private val balanceOnlyRegex = Regex(
         """(?i)(?:avl\.?\s*bal(?:ance)?|available\s*bal(?:ance)?|bal(?:ance)?|a/c\s*bal)\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"""
     )
 
-    // Matches Acct XX1234 | A/c *1234 | Card XX5678 | ending 4321
+    // Matches ANY currency + amount: Rs. 1,234.50 | INR 450 | VND 4,46,000.00 | USD 20.00 | AED 150
+    private val currencyAmountRegex = Regex(
+        """(?i)\b(rs\.?|inr|usd|eur|gbp|aed|sgd|thb|vnd|jpy|aud|cad|chf|myr|idr|krw|hkd|qar|sar|omr|kwd|bhd|nzd|php|lkr|try|zar|cny)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)|₹\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)"""
+    )
+
     private val accountRegex = Regex(
         """(?i)(?:acct|a/c|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with\s*)?)?[xX*]*(\d{3,4})\b"""
     )
 
-    // ICICI UPI pattern: "ICICI Bank Acct XX123 debited for Rs 450.00 on 25-Nov-26; SWIGGY credited. UPI:123456"
     private val iciciUpiMerchantRegex = Regex(
         """(?i);\s*([A-Za-z0-9 &._@\-/]+?)\s+(?:credited|debited)\b"""
     )
 
-    // General merchant patterns: "at SWIGGY on", "to ZOMATO via", "Info: UPI/SWIGGY/123", "VPA swiggy@icici"
     private val merchantPatterns = listOf(
         iciciUpiMerchantRegex,
-        Regex("""(?i)\b(?:at|to|towards|for|merchant)\s+([A-Za-z0-9 &._@\-*]{2,45}?)(?:\s+(?:on|via|using|ref|upi|avl|bal|is|for|if|not|\.|,|;|$))"""),
+        Regex("""(?i)\b(?:at|to|towards|for|merchant)\s+([A-Za-z0-9 &._@\-*]{2,45}?)(?:\s+(?:on|via|using|ref|upi|avl|avail|bal|lmt|limit|is|for|if|not|\.|,|;|$))"""),
         Regex("""(?i)\binfo[:\s]+(?:upi|imps|neft|pos|bil)?/?([A-Za-z0-9 &._\-]{2,40}?)(?:/|\.|,|;|$)"""),
-        Regex("""(?i)\bfrom\s+([A-Za-z0-9 &._@\-]{2,40}?)(?:\s+(?:on|via|ref|upi|avl|bal|\.|,|;|$))"""),
+        Regex("""(?i)\bfrom\s+([A-Za-z0-9 &._@\-]{2,40}?)(?:\s+(?:on|via|ref|upi|avl|avail|bal|lmt|\.|,|;|$))"""),
         Regex("""(?i)\bvpa\s+([A-Za-z0-9._\-]+@[A-Za-z0-9._\-]+)""")
     )
 
+    /**
+     * Fast pre-filter to decide whether an SMS is a financial transaction candidate
+     * worth sending to the on-device Gemini Nano / MediaPipe LLM.
+     */
+    fun isCandidateBankSms(sender: String, body: String): Boolean {
+        val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        if (cleanBody.length < 18) return false
+        if (spamOrIgnorePatterns.any { it.containsMatchIn(cleanBody) }) return false
+        if (!bankContextMarker.containsMatchIn(cleanBody)) return false
+        val hasTxKeyword = debitKeywords.containsMatchIn(cleanBody) || creditKeywords.containsMatchIn(cleanBody)
+        if (!hasTxKeyword) return false
+        // Strip Avl Lmt / Avl Bal before checking if a real transaction amount exists
+        val bodyWithoutLimits = limitOrBalanceRegex.replace(cleanBody, " ")
+        return currencyAmountRegex.containsMatchIn(bodyWithoutLimits)
+    }
+
+    /** Extracts all Avl Lmt / Avl Bal numeric values in an SMS (used as a safety guard for LLM outputs). */
+    fun extractLimitAndBalanceValues(body: String): Set<Double> {
+        val clean = body.replace('\n', ' ').replace(Regex("\\s+"), " ")
+        return limitOrBalanceRegex.findAll(clean)
+            .mapNotNull { it.groupValues.getOrNull(1)?.replace(",", "")?.toDoubleOrNull() }
+            .toSet()
+    }
+
     fun parse(sender: String, body: String, timestamp: Long): Transaction? {
         val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
-        if (cleanBody.length < 15) return null
-
-        // Filter out OTPs, promos, failed txns, bill due reminders
+        if (cleanBody.length < 18) return null
         if (spamOrIgnorePatterns.any { it.containsMatchIn(cleanBody) }) return null
+        if (!bankContextMarker.containsMatchIn(cleanBody)) return null
 
-        // Must look like a financial transaction
         val hasDebit = debitKeywords.containsMatchIn(cleanBody)
         val hasCredit = creditKeywords.containsMatchIn(cleanBody)
         if (!hasDebit && !hasCredit) return null
 
-        // Extract amount (skip balance amount if balance appears first)
-        val balanceMatch = balanceRegex.find(cleanBody)
-        val balanceAfter = balanceMatch?.groupValues?.getOrNull(1)?.replace(",", "")?.toDoubleOrNull()
+        val balanceAfter = balanceOnlyRegex.find(cleanBody)
+            ?.groupValues?.getOrNull(1)?.replace(",", "")?.toDoubleOrNull()
 
-        val amountMatches = amountRegex.findAll(cleanBody).toList()
-        val txAmountMatch = amountMatches.firstOrNull { m ->
-            balanceMatch == null || m.range.first !in balanceMatch.range
-        } ?: return null
+        // CRITICAL: Strip all "Avl Lmt / Available Limit / Avl Bal" segments BEFORE extracting tx amount!
+        val bodyWithoutLimits = limitOrBalanceRegex.replace(cleanBody, " ")
+        val txAmountMatch = currencyAmountRegex.find(bodyWithoutLimits) ?: return null
 
-        val amount = txAmountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
-        if (amount <= 0.0 || amount > 100_000_000.0) return null
+        val rawCurrency = txAmountMatch.groupValues[1].ifBlank { "INR" }
+        val rawAmountStr = txAmountMatch.groupValues[2].ifBlank { txAmountMatch.groupValues[3] }
+        val rawAmount = rawAmountStr.replace(",", "").toDoubleOrNull() ?: return null
+        if (rawAmount <= 0.0) return null
 
-        // Determine DEBIT vs CREDIT accurately (ICICI UPI says "Acct XX123 debited ...; MERCHANT credited")
+        val normalizedCurrency = CurrencyConverter.normalizeCode(rawCurrency)
+        val amountInr = CurrencyConverter.toInr(rawAmount, normalizedCurrency)
+        if (amountInr <= 0.0 || amountInr > 100_000_000.0) return null
+
         val type = resolveTransactionType(cleanBody, hasDebit, hasCredit)
-
         val bank = detectBank(sender, cleanBody)
         val accountLast4 = accountRegex.find(cleanBody)?.groupValues?.getOrNull(1) ?: ""
         val rail = detectPaymentRail(cleanBody)
-        val rawMerchant = extractRawMerchant(cleanBody)
-        val normalizedMerchant = normalizeMerchant(rawMerchant, rail, type)
+        val rawMerchant = extractRawMerchant(bodyWithoutLimits)
+        val baseMerchant = normalizeMerchant(rawMerchant, rail, type)
+        val displayMerchant = if (CurrencyConverter.isForeign(normalizedCurrency)) {
+            "$baseMerchant ($normalizedCurrency ${formatRawAmount(rawAmount)})"
+        } else {
+            baseMerchant
+        }
 
-        // Tier-2 On-Device Local Category Model
         val (category, confidence) = OnDeviceCategoryModel.classify(
-            merchant = normalizedMerchant,
+            merchant = baseMerchant,
             rawBody = cleanBody,
             type = type,
             rail = rail
         )
 
-        val txId = generateStableId(sender, amount, type.name, timestamp, cleanBody)
+        val txId = generateStableId(sender, amountInr, type.name, timestamp, cleanBody)
 
         return Transaction(
             id = txId,
-            amount = amount,
+            amount = amountInr,
             currency = "INR",
             type = type,
-            merchant = normalizedMerchant,
-            rawMerchant = rawMerchant,
+            merchant = displayMerchant.take(120),
+            rawMerchant = rawMerchant.take(200),
             category = category,
             bank = bank,
             accountLast4 = accountLast4,
@@ -125,13 +218,18 @@ object LocalSmsParser {
         )
     }
 
+    private fun formatRawAmount(v: Double): String {
+        return if (v == v.toLong().toDouble()) "%,d".format(Locale.US, v.toLong())
+        else "%,.2f".format(Locale.US, v)
+    }
+
     private fun resolveTransactionType(body: String, hasDebit: Boolean, hasCredit: Boolean): TransactionType {
         val lower = body.lowercase(Locale.ROOT)
-        // ICICI UPI format: "Acct XX123 debited for Rs ...; MERCHANT credited" -> it's a DEBIT
-        if (lower.contains("acct") && lower.contains("debited") && lower.indexOf("debited") < (lower.indexOf("credited").takeIf { it >= 0 } ?: Int.MAX_VALUE)) {
+        if (lower.contains("acct") && lower.contains("debited") &&
+            lower.indexOf("debited") < (lower.indexOf("credited").takeIf { it >= 0 } ?: Int.MAX_VALUE)
+        ) {
             return TransactionType.DEBIT
         }
-        // "credited to your" / "credited with" -> CREDIT
         if (Regex("""(?i)credited\s+(to|with|in)\s+(your|a/c|acct|account)""").containsMatchIn(body) ||
             Regex("""(?i)(acct|a/c|account)\s*[xX*\d]+\s*(is\s*)?credited""").containsMatchIn(body)
         ) {
@@ -143,7 +241,7 @@ object LocalSmsParser {
         return if (hasCredit && !hasDebit) TransactionType.CREDIT else TransactionType.DEBIT
     }
 
-    private fun detectBank(sender: String, body: String): String {
+    fun detectBank(sender: String, body: String): String {
         val combined = "$sender $body".uppercase(Locale.ROOT)
         return when {
             combined.contains("ICICI") -> "ICICI"
@@ -162,7 +260,7 @@ object LocalSmsParser {
         }
     }
 
-    private fun detectPaymentRail(body: String): PaymentRail {
+    fun detectPaymentRail(body: String): PaymentRail {
         val lower = body.lowercase(Locale.ROOT)
         return when {
             lower.contains("upi") || lower.contains("vpa") || lower.contains("@") -> PaymentRail.UPI
@@ -224,6 +322,7 @@ object LocalSmsParser {
             "UBER" to "Uber",
             "OLA" to "Ola",
             "RAPIDO" to "Rapido",
+            "GRAB" to "Grab",
             "IRCTC" to "IRCTC",
             "MAKEMYTRIP" to "MakeMyTrip",
             "INDIGO" to "IndiGo",
@@ -232,6 +331,7 @@ object LocalSmsParser {
             "YOUTUBE" to "YouTube",
             "GOOGLE" to "Google",
             "APPLE" to "Apple",
+            "OPENAI" to "OpenAI",
             "AIRTEL" to "Airtel",
             "JIO" to "Jio",
             "CRED" to "CRED",
@@ -253,7 +353,6 @@ object LocalSmsParser {
             if (upper.contains(key)) return brand
         }
 
-        // Title-case nicely
         return cleaned.split(" ")
             .filter { it.isNotBlank() }
             .take(4)
@@ -263,14 +362,13 @@ object LocalSmsParser {
             .ifBlank { "Bank Transaction" }
     }
 
-    private fun generateStableId(
+    fun generateStableId(
         sender: String,
         amount: Double,
         type: String,
         timestamp: Long,
         body: String
     ): String {
-        // Bucket timestamp to nearest minute so slightly shifted timestamps still dedup cleanly
         val minuteBucket = timestamp / 60_000L
         val seed = "${sender.uppercase(Locale.ROOT)}|$amount|$type|$minuteBucket|${body.take(80)}"
         val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
@@ -278,10 +376,6 @@ object LocalSmsParser {
     }
 }
 
-/**
- * Lightweight On-Device Local Classifier (weighted semantic token scorer).
- * Runs locally on any Android device (including older hardware) in <0.5ms.
- */
 object OnDeviceCategoryModel {
 
     private val categoryLexicon: Map<String, List<Pair<String, Double>>> = mapOf(
@@ -305,12 +399,12 @@ object OnDeviceCategoryModel {
             "uniqlo" to 0.9, "westside" to 0.85, "mall" to 0.75, "store" to 0.65
         ),
         "Travel & Fuel" to listOf(
-            "uber" to 0.95, "ola" to 0.95, "rapido" to 0.95, "irctc" to 0.95,
+            "uber" to 0.95, "ola" to 0.95, "rapido" to 0.95, "grab" to 0.95, "irctc" to 0.95,
             "indigo" to 0.95, "air india" to 0.95, "vistara" to 0.95, "makemytrip" to 0.95,
             "goibibo" to 0.95, "cleartrip" to 0.95, "redbus" to 0.95, "fastag" to 0.95,
             "petrol" to 0.95, "fuel" to 0.95, "hpcl" to 0.95, "bpcl" to 0.95, "iocl" to 0.95,
             "indian oil" to 0.95, "bharat petroleum" to 0.95, "shell" to 0.9, "metro" to 0.85,
-            "hotel" to 0.85, "airbnb" to 0.95, "oyo" to 0.9
+            "hotel" to 0.85, "airbnb" to 0.95, "oyo" to 0.9, "vietjet" to 0.95
         ),
         "Bills & Utilities" to listOf(
             "airtel" to 0.95, "jio" to 0.9, "vodafone" to 0.9, "vi " to 0.8,

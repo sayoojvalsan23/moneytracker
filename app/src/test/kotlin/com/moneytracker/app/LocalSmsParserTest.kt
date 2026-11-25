@@ -6,6 +6,7 @@ import com.moneytracker.app.parser.LocalSmsParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalSmsParserTest {
@@ -26,8 +27,8 @@ class LocalSmsParserTest {
     }
 
     @Test
-    fun parsesIciciCreditCardSpend() {
-        val sms = "INR 4,899.00 spent on ICICI Bank Card XX9012 on 23-Nov-26 at AMAZON INDIA. Avl Lmt: INR 1,45,101.00."
+    fun parsesIciciCreditCardSpendAndIgnoresAvlLimit() {
+        val sms = "INR 4,899.00 spent on ICICI Bank Card XX9012 on 23-Nov-26 at AMAZON INDIA. Avl Lmt: INR 8,00,000.00."
         val tx = LocalSmsParser.parse("AX-ICICIB", sms, 1_764_000_000_000L)
         assertNotNull(tx)
         assertEquals(4899.0, tx!!.amount, 0.01)
@@ -37,6 +38,27 @@ class LocalSmsParserTest {
         assertEquals("Amazon", tx.merchant)
         assertEquals("Shopping", tx.category)
         assertEquals(PaymentRail.CARD, tx.paymentRail)
+    }
+
+    @Test
+    fun convertsForeignVndToInrAndNeverReadsAvailLimitAsSpend() {
+        val sms = "VND 4,46,000.00 spent on ICICI Bank Card XX9012 on 23-Nov-26 at GRAB VIETNAM. Avl Lmt: INR 8,00,000.00."
+        val tx = LocalSmsParser.parse("AX-ICICIB", sms, 1_764_000_000_000L)
+        assertNotNull(tx)
+        // 446,000 VND * 0.0033 = 1471.80 INR (NOT 8,00,000!)
+        assertEquals(1471.80, tx!!.amount, 1.0)
+        assertEquals("INR", tx.currency)
+        assertTrue(tx.merchant.contains("VND"))
+        assertEquals("Travel & Fuel", tx.category)
+    }
+
+    @Test
+    fun convertsForeignUsdToInrAndIgnoresAvailLimit() {
+        val sms = "USD 20.00 spent on ICICI Bank Card XX1234 at OPENAI on 24-Nov-26. Avail Limit: INR 5,00,000.00"
+        val tx = LocalSmsParser.parse("AX-ICICIB", sms, 1_764_000_000_000L)
+        assertNotNull(tx)
+        assertEquals(1690.0, tx!!.amount, 1.0)
+        assertEquals("Subscriptions", tx.category)
     }
 
     @Test
@@ -53,6 +75,13 @@ class LocalSmsParserTest {
     fun ignoresOtpMessages() {
         val sms = "123456 is your OTP for ICICI Bank transaction of Rs 2,500.00. Do not share with anyone."
         val tx = LocalSmsParser.parse("VM-ICICIB", sms, 1_764_000_000_000L)
+        assertNull(tx)
+    }
+
+    @Test
+    fun ignoresPromotionalSaleMessages() {
+        val sms = "Flat 20% OFF on purchase of Rs 999! Mega Sale ends tonight. Use code SAVE20 at checkout."
+        val tx = LocalSmsParser.parse("AD-MYNTRA", sms, 1_764_000_000_000L)
         assertNull(tx)
     }
 

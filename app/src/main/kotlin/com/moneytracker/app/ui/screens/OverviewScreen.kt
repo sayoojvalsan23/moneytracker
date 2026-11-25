@@ -171,7 +171,9 @@ fun OverviewScreen(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                         )
                         Text(
-                            text = "Scanned ${state.scanProgress.scannedMessages}/${state.scanProgress.totalMessages} SMS • ${state.scanProgress.matchedTransactions} bank txns found",
+                            text = state.scanProgress.phaseLabel.ifBlank {
+                                "Scanned ${state.scanProgress.scannedMessages}/${state.scanProgress.totalMessages} SMS • ${state.scanProgress.matchedTransactions} bank txns found"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
