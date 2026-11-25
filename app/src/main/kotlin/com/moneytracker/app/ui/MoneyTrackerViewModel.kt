@@ -66,6 +66,8 @@ data class MoneyTrackerUiState(
     val syncMessage: String = "Connecting to Firebase...",
     val localLlmBackend: LocalLlmBackend = LocalLlmBackend.RULES_ONLY,
     val localLlmStatus: String = "Checking Gemini Nano...",
+    val isCheckingLocalModel: Boolean = true,
+    val modelDownloadProgress: Float? = null,
     val learnedExamplesCount: Int = 0,
     val calibrationQueue: List<Transaction> = emptyList(),
     val calibrationTotal: Int = 0,
@@ -110,8 +112,10 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         combine(localLlm.backend, localLlm.statusLabel, calibrationQueueFlow, calibrationTotalFlow) { b, l, q, t ->
             Quad(b, l, q, t)
         },
-        combine(learnedCountFlow, selectedMonthKeyFlow) { lc, mk -> lc to mk }
-    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel, calQueue, calTotal), (learnedCount, selectedMonthKey) ->
+        combine(learnedCountFlow, selectedMonthKeyFlow, localLlm.downloadProgress, localLlm.isInitializing) { lc, mk, dp, init ->
+            Quad(lc, mk, dp, init)
+        }
+    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel, calQueue, calTotal), (learnedCount, selectedMonthKey, dlProgress, isCheckingModel) ->
         val monthFmtShort = java.text.SimpleDateFormat("MMM", Locale.getDefault())
         val monthFmtFull = java.text.SimpleDateFormat("MMM yyyy", Locale.getDefault())
 
@@ -289,6 +293,8 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             syncMessage = syncMsg,
             localLlmBackend = llmBackend,
             localLlmStatus = llmLabel,
+            isCheckingLocalModel = isCheckingModel,
+            modelDownloadProgress = dlProgress,
             learnedExamplesCount = learnedCount,
             calibrationQueue = calQueue,
             calibrationTotal = calTotal,
@@ -376,6 +382,17 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             val analysis = DeltaAndAgentEngine.runHolisticAnalysis(transactionsFlow.value.ifEmpty { parsed })
             repository.saveDeltasAndInsights(currentUid, analysis.deltas, analysis.insights)
             statusBannerFlow.value = "Loaded ${parsed.size} sample ICICI transactions & ran agents."
+        }
+    }
+
+    fun downloadOnDeviceModel() {
+        viewModelScope.launch {
+            val ok = localLlm.downloadAndActivateLocalModel()
+            statusBannerFlow.value = if (ok) {
+                "On-Device AI downloaded & ready! Tap Sync to run it on your SMS."
+            } else {
+                "Could not download On-Device AI. Check Wi-Fi and try again."
+            }
         }
     }
 

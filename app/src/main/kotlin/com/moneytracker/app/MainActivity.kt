@@ -9,19 +9,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,10 +43,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.moneytracker.app.parser.LocalLlmBackend
 import com.moneytracker.app.ui.MoneyTrackerViewModel
 import com.moneytracker.app.ui.screens.InsightsScreen
 import com.moneytracker.app.ui.screens.OverviewScreen
@@ -82,6 +99,77 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
             snackbarHostState.showSnackbar(msg)
             vm.dismissBanner()
         }
+    }
+
+    // Mandatory On-Device AI Gate: require Gemini Nano or downloaded local Qwen model to use the app
+    if (state.isCheckingLocalModel || state.localLlmBackend == LocalLlmBackend.RULES_ONLY) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(56.dp)
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "Private On-Device AI Setup",
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (state.isCheckingLocalModel) {
+                        "Checking for Gemini Nano & local AI model..."
+                    } else {
+                        "MoneyTracker runs 100% privately on your phone. Download the one-time Qwen 2.5 AI model (~520 MB) to analyze your bank SMS offline."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(24.dp))
+                when {
+                    state.isCheckingLocalModel -> {
+                        CircularProgressIndicator()
+                    }
+                    state.modelDownloadProgress != null -> {
+                        val pct = (state.modelDownloadProgress!! * 100).toInt()
+                        LinearProgressIndicator(
+                            progress = { state.modelDownloadProgress!! },
+                            modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "${state.localLlmStatus} ($pct%)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    else -> {
+                        Button(
+                            onClick = vm::downloadOnDeviceModel,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Download On-Device AI (520 MB)")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = state.localLlmStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+        return
     }
 
     Scaffold(
@@ -133,6 +221,7 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                     onAnswerCalibration = vm::answerCalibration,
                     onSkipCalibration = vm::skipCalibration,
                     onSelectMonth = vm::selectMonth,
+                    onDownloadLocalModel = vm::downloadOnDeviceModel,
                     onLoadSampleData = { vm.loadSampleIciciData() },
                     onCategoryClick = { cat ->
                         vm.setCategoryFilter(cat)

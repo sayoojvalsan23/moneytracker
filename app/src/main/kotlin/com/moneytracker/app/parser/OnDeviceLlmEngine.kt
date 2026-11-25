@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
@@ -46,7 +49,22 @@ class OnDeviceLlmEngine(private val context: Context) {
     private val _statusLabel = MutableStateFlow("Checking Gemini Nano & local models...")
     val statusLabel: StateFlow<String> = _statusLabel.asStateFlow()
 
+    private val _downloadProgress = MutableStateFlow<Float?>(null)
+    val downloadProgress: StateFlow<Float?> = _downloadProgress.asStateFlow()
+
+    private val _isInitializing = MutableStateFlow(true)
+    val isInitializing: StateFlow<Boolean> = _isInitializing.asStateFlow()
+
     suspend fun initialize(): LocalLlmBackend = withContext(Dispatchers.IO) {
+        _isInitializing.value = true
+        try {
+            return@withContext initializeInternal()
+        } finally {
+            _isInitializing.value = false
+        }
+    }
+
+    private suspend fun initializeInternal(): LocalLlmBackend {
         try {
             val client = Generation.getClient()
             when (client.checkStatus()) {
@@ -54,7 +72,7 @@ class OnDeviceLlmEngine(private val context: Context) {
                     geminiNano = client
                     _backend.value = LocalLlmBackend.GEMINI_NANO
                     _statusLabel.value = "Gemini Nano (On-Device AICore Ready)"
-                    return@withContext LocalLlmBackend.GEMINI_NANO
+                    return LocalLlmBackend.GEMINI_NANO
                 }
                 FeatureStatus.DOWNLOADABLE -> {
                     _statusLabel.value = "Downloading Gemini Nano on-device..."
@@ -75,7 +93,7 @@ class OnDeviceLlmEngine(private val context: Context) {
                         geminiNano = client
                         _backend.value = LocalLlmBackend.GEMINI_NANO
                         _statusLabel.value = "Gemini Nano (On-Device Ready)"
-                        return@withContext LocalLlmBackend.GEMINI_NANO
+                        return LocalLlmBackend.GEMINI_NANO
                     }
                 }
                 else -> {
@@ -98,15 +116,15 @@ class OnDeviceLlmEngine(private val context: Context) {
                 mediaPipeLlm = LlmInference.createFromOptions(context, options)
                 _backend.value = LocalLlmBackend.MEDIAPIPE_GEMMA
                 _statusLabel.value = "${modelFile.name} (On-Device Ready)"
-                return@withContext LocalLlmBackend.MEDIAPIPE_GEMMA
+                return LocalLlmBackend.MEDIAPIPE_GEMMA
             } catch (e: Exception) {
                 Log.w(TAG, "MediaPipe model load failed: ${e.message}")
             }
         }
 
         _backend.value = LocalLlmBackend.RULES_ONLY
-        _statusLabel.value = "Local Multi-Currency Parser Active (Gemini Nano unavailable)"
-        return@withContext LocalLlmBackend.RULES_ONLY
+        _statusLabel.value = "On-Device AI model required — tap Download to continue"
+        return LocalLlmBackend.RULES_ONLY
     }
 
     private fun findMediaPipeModelFile(): File? {
@@ -244,6 +262,77 @@ class OnDeviceLlmEngine(private val context: Context) {
         return generate(prompt)
     }
 
+    /**
+     * Production 1-tap in-app downloader for non-Gemini-Nano Android devices.
+     * Streams the official quantized Qwen 2.5 0.5B MediaPipe .task model into app storage
+     * with atomic .tmp -> .task rename, then loads it immediately.
+     */
+    suspend fun downloadAndActivateLocalModel(): Boolean = withContext(Dispatchers.IO) {
+        if (_downloadProgress.value != null) return@withContext false
+        val targetDir = context.getExternalFilesDir("models") ?: File(context.filesDir, "models")
+        if (!targetDir.exists()) targetDir.mkdirs()
+
+        val finalFile = File(targetDir, DEFAULT_MODEL_FILENAME)
+        val tmpFile = File(targetDir, "$DEFAULT_MODEL_FILENAME.tmp")
+        _downloadProgress.value = 0f
+        _statusLabel.value = "Starting On-Device AI download..."
+
+        return@withContext try {
+            var url = URL(DEFAULT_MODEL_URL)
+            var conn: HttpURLConnection
+            var redirects = 0
+            while (true) {
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    setRequestProperty("User-Agent", "MoneyTracker-Android/1.0")
+                }
+                val code = conn.responseCode
+                if (code in 301..308 && redirects < 5) {
+                    val loc = conn.getHeaderField("Location") ?: break
+                    conn.disconnect()
+                    url = URL(url, loc)
+                    redirects++
+                } else {
+                    break
+                }
+            }
+
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode}")
+            }
+            val totalBytes = conn.contentLengthLong.coerceAtLeast(1L)
+            var downloaded = 0L
+            conn.inputStream.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        val frac = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        _downloadProgress.value = frac
+                        val mb = downloaded / (1024 * 1024)
+                        val totalMb = totalBytes / (1024 * 1024)
+                        _statusLabel.value = "Downloading On-Device AI (${mb}MB / ${totalMb}MB)..."
+                    }
+                }
+            }
+            conn.disconnect()
+            if (finalFile.exists()) finalFile.delete()
+            tmpFile.renameTo(finalFile)
+            _downloadProgress.value = null
+            initialize() != LocalLlmBackend.RULES_ONLY
+        } catch (e: Exception) {
+            Log.e(TAG, "Model download failed: ${e.message}", e)
+            runCatching { tmpFile.delete() }
+            _downloadProgress.value = null
+            _statusLabel.value = "AI download failed: ${e.message?.take(40)}"
+            false
+        }
+    }
+
     fun close() {
         runCatching { geminiNano?.close() }
         runCatching { mediaPipeLlm?.close() }
@@ -253,5 +342,8 @@ class OnDeviceLlmEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "OnDeviceLlmEngine"
+        private const val DEFAULT_MODEL_FILENAME = "Qwen2.5-0.5B-Instruct_q8.task"
+        private const val DEFAULT_MODEL_URL =
+            "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
     }
 }

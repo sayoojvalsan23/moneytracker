@@ -48,6 +48,7 @@ import com.moneytracker.app.data.MonthBucket
 import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.formatInr
 import com.moneytracker.app.parser.FeedbackLabel
+import com.moneytracker.app.parser.LocalLlmBackend
 import com.moneytracker.app.ui.MoneyTrackerUiState
 import com.moneytracker.app.ui.theme.AmberWarn
 import com.moneytracker.app.ui.theme.CoralDebit
@@ -73,6 +74,7 @@ fun OverviewScreen(
     onAnswerCalibration: (Transaction, FeedbackLabel) -> Unit,
     onSkipCalibration: () -> Unit,
     onSelectMonth: (String?) -> Unit,
+    onDownloadLocalModel: () -> Unit,
     onLoadSampleData: () -> Unit,
     onCategoryClick: (String) -> Unit
 ) {
@@ -132,6 +134,46 @@ fun OverviewScreen(
                             },
                             style = MaterialTheme.typography.labelMedium
                         )
+                    }
+                }
+            }
+        }
+
+        // 1-Tap In-App On-Device AI Downloader (shown only on non-Nano phones without a local model yet)
+        if (state.localLlmBackend == LocalLlmBackend.RULES_ONLY || state.modelDownloadProgress != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val dl = state.modelDownloadProgress
+                        if (dl != null) {
+                            Text("Downloading Private On-Device AI (${(dl * 100).toInt()}%)", style = MaterialTheme.typography.titleMedium)
+                            LinearProgressIndicator(
+                                progress = { dl },
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Enable Private On-Device AI", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Downloads Qwen 2.5 (520 MB, Wi-Fi) — works offline with zero cloud.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(onClick = onDownloadLocalModel) {
+                                    Text("Download")
+                                }
+                            }
+                        }
                     }
                 }
             }
