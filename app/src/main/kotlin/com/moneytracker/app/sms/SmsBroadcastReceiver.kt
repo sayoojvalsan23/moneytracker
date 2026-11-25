@@ -15,6 +15,7 @@ import com.moneytracker.app.agent.DeltaAndAgentEngine
 import com.moneytracker.app.data.FirestoreRepository
 import com.moneytracker.app.data.TransactionType
 import com.moneytracker.app.data.formatInr
+import com.moneytracker.app.parser.FeedbackMemoryStore
 import com.moneytracker.app.parser.LocalSmsParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,12 +39,16 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val repo = FirestoreRepository(context.applicationContext)
+                val feedback = FeedbackMemoryStore(context.applicationContext)
                 val uid = repo.ensureSignedIn()
 
                 for ((sender, parts) in grouped) {
                     val fullBody = parts.joinToString("") { it.messageBody ?: "" }
+                    if (feedback.isIgnoredSms(fullBody)) continue
                     val timestamp = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
-                    val tx = LocalSmsParser.parse(sender, fullBody, timestamp) ?: continue
+                    val rawTx = LocalSmsParser.parse(sender, fullBody, timestamp) ?: continue
+                    val learnedCat = feedback.lookupLearnedCategory(rawTx.merchant)
+                    val tx = if (learnedCat != null) rawTx.copy(category = learnedCat, confidence = 1.0) else rawTx
 
                     repo.upsertTransactions(uid, listOf(tx))
 

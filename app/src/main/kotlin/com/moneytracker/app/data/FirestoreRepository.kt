@@ -36,10 +36,22 @@ class FirestoreRepository(context: Context) {
     private val _syncMessage = MutableStateFlow("Loaded from local SQLite • connecting to Firestore...")
     val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
-    // Seeded immediately from persistent local SQLite so nothing ever vanishes on restart!
-    private val localTransactions = MutableStateFlow<List<Transaction>>(localDb.getAllTransactions())
-    private val localDeltas = MutableStateFlow<List<SpendDelta>>(localDb.getAllDeltas())
-    private val localInsights = MutableStateFlow<List<AgentInsight>>(localDb.getAllInsights())
+    // Loaded asynchronously on Dispatchers.IO via preloadLocalDb() to prevent Main Thread disk I/O jank
+    private val localTransactions = MutableStateFlow<List<Transaction>>(emptyList())
+    private val localDeltas = MutableStateFlow<List<SpendDelta>>(emptyList())
+    private val localInsights = MutableStateFlow<List<AgentInsight>>(emptyList())
+
+    suspend fun preloadLocalDb() = withContext(Dispatchers.IO) {
+        val txs = localDb.getAllTransactions()
+        val deltas = localDb.getAllDeltas()
+        val insights = localDb.getAllInsights()
+        localTransactions.value = txs
+        localDeltas.value = deltas
+        localInsights.value = insights
+        if (_syncState.value != SyncState.CLOUD_SYNCED) {
+            _syncMessage.value = "Local SQLite (${txs.size} txns)"
+        }
+    }
 
     suspend fun ensureSignedIn(): String? {
         val current = auth.currentUser

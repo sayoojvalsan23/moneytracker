@@ -43,6 +43,7 @@ data class MoneyTrackerUiState(
     val insights: List<AgentInsight> = emptyList(),
     val totalSpentThisMonth: Double = 0.0,
     val totalIncomeThisMonth: Double = 0.0,
+    val excludedCcBillPayments: Double = 0.0,
     val prevMonthSpent: Double = 0.0,
     val momChangePercent: Int? = null,
     val fixedSpent: Double = 0.0,
@@ -132,7 +133,9 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
                 month = cal.get(Calendar.MONTH),
                 shortLabel = monthFmtShort.format(cal.time),
                 fullLabel = monthFmtFull.format(cal.time),
-                totalSpent = monthTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
+                totalSpent = monthTxs
+                    .filter { it.type == TransactionType.DEBIT && it.category !in SpendCategories.excludedFromSpendTotals }
+                    .sumOf { it.amount },
                 totalIncome = monthTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
             )
         }
@@ -158,10 +161,16 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             transactions
         }
 
-        val debitsScope = scopedTransactions.filter { it.type == TransactionType.DEBIT }
+        val allScopeDebits = scopedTransactions.filter { it.type == TransactionType.DEBIT }
+        val excludedCcBills = allScopeDebits
+            .filter { it.category in SpendCategories.excludedFromSpendTotals }
+            .sumOf { it.amount }
+        val debitsScope = allScopeDebits.filter { it.category !in SpendCategories.excludedFromSpendTotals }
         val totalSpentSelected = debitsScope.sumOf { it.amount }
         val totalIncomeSelected = scopedTransactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
-        val totalSpentAll = transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+        val totalSpentAll = transactions
+            .filter { it.type == TransactionType.DEBIT && it.category !in SpendCategories.excludedFromSpendTotals }
+            .sumOf { it.amount }
 
         val prevSpent = prevBucket?.totalSpent ?: 0.0
         val momPct = if (activeBucket != null && prevSpent > 0.0) {
@@ -195,30 +204,32 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
                 if (distinct.size == 1) distinct.first() else ""
             }
 
+        // Compute account spend for the selected month while keeping latest balance from full history
+        val scopedByAccount = scopedTransactions.groupBy { tx ->
+            val resolvedLast4 = tx.accountLast4.ifBlank { singleLast4ByBank[tx.bank].orEmpty() }
+            "${tx.bank}|$resolvedLast4"
+        }
+
         val accounts = transactions
             .groupBy { tx ->
                 val resolvedLast4 = tx.accountLast4.ifBlank { singleLast4ByBank[tx.bank].orEmpty() }
                 "${tx.bank}|$resolvedLast4"
             }
-            .map { (key, list) ->
+            .map { (key, allList) ->
                 val (bank, resolvedLast4) = key.split("|", limit = 2)
-                val sortedList = list.sortedByDescending { it.timestamp }
-                val latestBalTx = sortedList.firstOrNull { it.balanceAfter != null }
-                val estBal = latestBalTx?.let { anchor ->
-                    val newerTxs = sortedList.filter { it.timestamp > anchor.timestamp && it.id != anchor.id }
-                    val newerDebits = newerTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-                    val newerCredits = newerTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
-                    (anchor.balanceAfter!! - newerDebits + newerCredits).coerceAtLeast(0.0)
-                }
+                val sortedAll = allList.sortedByDescending { it.timestamp }
+                val latestBalTx = sortedAll.firstOrNull { it.balanceAfter != null }
+                val monthList = scopedByAccount[key].orEmpty()
                 AccountSummary(
                     bank = bank,
                     accountLast4 = resolvedLast4,
-                    totalSpent = list.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
-                    totalReceived = list.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount },
+                    totalSpent = monthList
+                        .filter { it.type == TransactionType.DEBIT && it.category !in SpendCategories.excludedFromSpendTotals }
+                        .sumOf { it.amount },
+                    totalReceived = monthList.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount },
                     latestBalance = latestBalTx?.balanceAfter,
-                    estimatedBalance = estBal,
                     latestBalanceTimestamp = latestBalTx?.timestamp,
-                    transactionCount = list.size
+                    transactionCount = monthList.size
                 )
             }
             .sortedByDescending { it.totalSpent }
@@ -236,7 +247,8 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             .sortedByDescending { it.totalAmount }
             .take(6)
 
-        val filtered = transactions.filter { tx ->
+        // Ledger respects the active month selection so drilling down from Overview matches exact rupee totals!
+        val filtered = scopedTransactions.filter { tx ->
             (bankFilter == null || tx.bank == bankFilter) &&
                 (typeFilter == null || tx.type == typeFilter) &&
                 (catFilter == null || tx.category == catFilter) &&
@@ -254,6 +266,7 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             insights = insights,
             totalSpentThisMonth = totalSpentSelected,
             totalIncomeThisMonth = totalIncomeSelected,
+            excludedCcBillPayments = excludedCcBills,
             prevMonthSpent = prevSpent,
             momChangePercent = momPct,
             fixedSpent = fixedSpent,
@@ -290,6 +303,8 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
 
     init {
         viewModelScope.launch {
+            // Load persistent local SQLite off the Main Thread immediately for smooth cold start
+            repository.preloadLocalDb()
             launch { localLlm.initialize() }
             val uid = repository.ensureSignedIn()
             currentUid = uid
@@ -375,7 +390,7 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
 
     fun updateCategory(tx: Transaction, newCategory: String) {
         viewModelScope.launch {
-            repository.updateTransactionCategory(currentUid, tx, newCategory)
+            // 1. Learn Merchant -> Category rule and retroactively update ALL matching transactions!
             localLlm.feedbackStore.record(
                 LearnedExample(
                     sender = tx.sender,
@@ -385,6 +400,18 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
                     category = newCategory
                 )
             )
+            learnedCountFlow.value = localLlm.feedbackStore.getAll().size
+
+            val matching = transactionsFlow.value.filter {
+                it.merchant.equals(tx.merchant, ignoreCase = true) && it.category != newCategory
+            }
+            if (matching.size > 1) {
+                repository.upsertTransactions(currentUid, matching.map { it.copy(category = newCategory, confidence = 1.0) })
+                statusBannerFlow.value = "Updated ${matching.size} '${tx.merchant}' txns to $newCategory & learned rule!"
+            } else {
+                repository.updateTransactionCategory(currentUid, tx, newCategory)
+                statusBannerFlow.value = "Learned '${tx.merchant}' → $newCategory for future SMS!"
+            }
         }
     }
 

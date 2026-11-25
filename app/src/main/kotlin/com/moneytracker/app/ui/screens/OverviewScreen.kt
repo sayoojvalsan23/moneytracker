@@ -292,6 +292,13 @@ fun OverviewScreen(
                             color = if (net >= 0) MintCredit else CoralDebit
                         )
                     }
+                    if (state.excludedCcBillPayments > 0.0) {
+                        Text(
+                            text = "Excludes ${formatInr(state.excludedCcBillPayments)} CC bill payment(s) to avoid double-counting card swipes.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

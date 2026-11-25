@@ -212,6 +212,9 @@ data class MonthBucket(
 }
 
 object SpendCategories {
+    // Credit Card Bill payments are excluded from total spend to prevent double-counting card swipes!
+    val excludedFromSpendTotals = setOf("Credit Card Bill")
+
     val fixedCategories = setOf(
         "Home Loan & Rent",
         "Auto & Loan EMI",
@@ -220,8 +223,7 @@ object SpendCategories {
         "Kids & Education",
         "Domestic & Services",
         "Subscriptions",
-        "Taxes & Govt",
-        "Credit Card Bill"
+        "Taxes & Govt"
     )
 
     val all = listOf(

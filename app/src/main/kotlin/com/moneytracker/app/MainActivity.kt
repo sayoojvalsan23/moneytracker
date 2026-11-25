@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -98,7 +98,7 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = "Ledger") },
+                    icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = "Ledger") },
                     label = { Text("Ledger") }
                 )
                 NavigationBarItem(
@@ -146,6 +146,7 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                     onBankFilter = vm::setBankFilter,
                     onTypeFilter = vm::setTypeFilter,
                     onCategoryFilter = vm::setCategoryFilter,
+                    onClearMonthFilter = { vm.selectMonth(null) },
                     onUpdateCategory = vm::updateCategory,
                     onTeachModel = vm::teachModelFeedback
                 )

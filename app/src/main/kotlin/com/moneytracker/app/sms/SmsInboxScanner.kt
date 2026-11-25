@@ -80,14 +80,23 @@ class SmsInboxScanner(private val context: Context) {
         }
 
         val useLlm = llmEngine != null && llmEngine.backend.value != LocalLlmBackend.RULES_ONLY
+        val feedback = llmEngine?.feedbackStore
         val parsed = mutableListOf<Transaction>()
         val seenIds = HashSet<String>()
 
         candidates.forEachIndexed { idx, sms ->
-            val tx = if (useLlm) {
-                llmEngine!!.parseBankSmsWithLlm(sms.sender, sms.body, sms.timestamp)
+            // Respect user-taught Ignore rules so marked promos NEVER reappear on rescan!
+            if (feedback != null && feedback.isIgnoredSms(sms.body)) return@forEachIndexed
+
+            val rawTx = if (useLlm) {
+                llmEngine.parseBankSmsWithLlm(sms.sender, sms.body, sms.timestamp)
             } else {
                 LocalSmsParser.parse(sms.sender, sms.body, sms.timestamp)
+            }
+            // Apply user-taught Merchant -> Category memory automatically!
+            val tx = rawTx?.let { t ->
+                val learnedCat = feedback?.lookupLearnedCategory(t.merchant)
+                if (learnedCat != null) t.copy(category = learnedCat, confidence = 1.0) else t
             }
             if (tx != null && seenIds.add(tx.id)) {
                 parsed.add(tx)

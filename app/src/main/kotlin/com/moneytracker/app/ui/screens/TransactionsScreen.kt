@@ -57,6 +57,7 @@ fun TransactionsScreen(
     onBankFilter: (String?) -> Unit,
     onTypeFilter: (TransactionType?) -> Unit,
     onCategoryFilter: (String?) -> Unit,
+    onClearMonthFilter: () -> Unit,
     onUpdateCategory: (Transaction, String) -> Unit,
     onTeachModel: (Transaction, FeedbackLabel) -> Unit
 ) {
@@ -82,6 +83,15 @@ fun TransactionsScreen(
 
         // Filter Chips row
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.selectedMonthKey != null) {
+                item {
+                    FilterChip(
+                        selected = true,
+                        onClick = onClearMonthFilter,
+                        label = { Text("${state.selectedMonthLabel} ✕") }
+                    )
+                }
+            }
             item {
                 FilterChip(
                     selected = state.selectedTypeFilter == TransactionType.DEBIT,
