@@ -263,9 +263,10 @@ class OnDeviceLlmEngine(private val context: Context) {
     }
 
     /**
-     * Production 1-tap in-app downloader for non-Gemini-Nano Android devices.
-     * Streams the official quantized Qwen 2.5 0.5B MediaPipe .task model into app storage
-     * with atomic .tmp -> .task rename, then loads it immediately.
+     * Production 1-tap in-app downloader with HTTP Range resume support.
+     *
+     * Never deletes partial `.tmp` files on screen-off or network hiccups — resumes
+     * seamlessly from the exact byte offset where it left off!
      */
     suspend fun downloadAndActivateLocalModel(): Boolean = withContext(Dispatchers.IO) {
         if (_downloadProgress.value != null) return@withContext false
@@ -273,9 +274,18 @@ class OnDeviceLlmEngine(private val context: Context) {
         if (!targetDir.exists()) targetDir.mkdirs()
 
         val finalFile = File(targetDir, DEFAULT_MODEL_FILENAME)
+        if (finalFile.exists() && finalFile.length() > 100L * 1024 * 1024) {
+            return@withContext initialize() != LocalLlmBackend.RULES_ONLY
+        }
+
         val tmpFile = File(targetDir, "$DEFAULT_MODEL_FILENAME.tmp")
-        _downloadProgress.value = 0f
-        _statusLabel.value = "Starting On-Device AI download..."
+        var existingBytes = if (tmpFile.exists()) tmpFile.length() else 0L
+        _downloadProgress.value = if (existingBytes > 0L) 0.01f else 0f
+        _statusLabel.value = if (existingBytes > 0L) {
+            "Resuming download from ${existingBytes / (1024 * 1024)}MB..."
+        } else {
+            "Starting On-Device AI download..."
+        }
 
         return@withContext try {
             var url = URL(DEFAULT_MODEL_URL)
@@ -287,6 +297,9 @@ class OnDeviceLlmEngine(private val context: Context) {
                     connectTimeout = 20_000
                     readTimeout = 60_000
                     setRequestProperty("User-Agent", "MoneyTracker-Android/1.0")
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
                 }
                 val code = conn.responseCode
                 if (code in 301..308 && redirects < 5) {
@@ -299,13 +312,25 @@ class OnDeviceLlmEngine(private val context: Context) {
                 }
             }
 
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("HTTP ${conn.responseCode}")
+            val code = conn.responseCode
+            val isResumed = code == 206
+            if (code !in 200..299 && code != 206) {
+                // If server rejected Range (416), start fresh
+                if (code == 416) {
+                    runCatching { tmpFile.delete() }
+                }
+                throw IllegalStateException("HTTP $code")
             }
-            val totalBytes = conn.contentLengthLong.coerceAtLeast(1L)
-            var downloaded = 0L
+
+            if (!isResumed) {
+                existingBytes = 0L
+            }
+            val remainingBytes = conn.contentLengthLong.coerceAtLeast(1L)
+            val totalBytes = existingBytes + remainingBytes
+            var downloaded = existingBytes
+
             conn.inputStream.use { input ->
-                FileOutputStream(tmpFile).use { output ->
+                FileOutputStream(tmpFile, isResumed).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var read: Int
                     while (input.read(buffer).also { read = it } != -1) {
@@ -325,10 +350,15 @@ class OnDeviceLlmEngine(private val context: Context) {
             _downloadProgress.value = null
             initialize() != LocalLlmBackend.RULES_ONLY
         } catch (e: Exception) {
-            Log.e(TAG, "Model download failed: ${e.message}", e)
-            runCatching { tmpFile.delete() }
+            Log.e(TAG, "Model download interrupted (partial file kept for resume): ${e.message}", e)
+            // Keep tmpFile on disk so next tap resumes from the exact byte offset!
             _downloadProgress.value = null
-            _statusLabel.value = "AI download failed: ${e.message?.take(40)}"
+            val savedMb = if (tmpFile.exists()) tmpFile.length() / (1024 * 1024) else 0L
+            _statusLabel.value = if (savedMb > 0L) {
+                "Paused at ${savedMb}MB — tap Download to resume"
+            } else {
+                "AI download interrupted: ${e.message?.take(40)}"
+            }
             false
         }
     }

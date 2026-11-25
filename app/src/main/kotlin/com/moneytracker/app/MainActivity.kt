@@ -1,9 +1,11 @@
 package com.moneytracker.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -36,6 +38,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -98,6 +101,20 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
         if (msg != null) {
             snackbarHostState.showSnackbar(msg)
             vm.dismissBanner()
+        }
+    }
+
+    // Keep screen awake while downloading the 520MB on-device AI model so Android doesn't drop the socket
+    val isDownloadingModel = state.modelDownloadProgress != null
+    DisposableEffect(isDownloadingModel) {
+        val window = (context as? Activity)?.window
+        if (isDownloadingModel) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
