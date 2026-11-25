@@ -81,30 +81,43 @@ class LocalLedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     fun getAllTransactions(): List<Transaction> {
         val list = mutableListOf<Transaction>()
         readableDatabase.rawQuery("SELECT * FROM transactions ORDER BY timestamp DESC", null).use { c ->
+            val idIdx = c.getColumnIndexOrThrow("id")
+            val amtIdx = c.getColumnIndexOrThrow("amount")
+            val curIdx = c.getColumnIndexOrThrow("currency")
+            val typIdx = c.getColumnIndexOrThrow("type")
+            val merIdx = c.getColumnIndexOrThrow("merchant")
+            val rmeIdx = c.getColumnIndexOrThrow("rawMerchant")
+            val catIdx = c.getColumnIndexOrThrow("category")
+            val bnkIdx = c.getColumnIndexOrThrow("bank")
+            val accIdx = c.getColumnIndexOrThrow("accountLast4")
+            val raiIdx = c.getColumnIndexOrThrow("paymentRail")
+            val balIdx = c.getColumnIndexOrThrow("balanceAfter")
+            val tmsIdx = c.getColumnIndexOrThrow("timestamp")
+            val sndIdx = c.getColumnIndexOrThrow("sender")
+            val rawIdx = c.getColumnIndexOrThrow("rawSms")
+            val srcIdx = c.getColumnIndexOrThrow("parserSource")
+            val cnfIdx = c.getColumnIndexOrThrow("confidence")
+            val creIdx = c.getColumnIndexOrThrow("createdAt")
             while (c.moveToNext()) {
-                val balIdx = c.getColumnIndexOrThrow("balanceAfter")
                 list.add(
                     Transaction(
-                        id = c.getString(c.getColumnIndexOrThrow("id")),
-                        amount = c.getDouble(c.getColumnIndexOrThrow("amount")),
-                        currency = c.getString(c.getColumnIndexOrThrow("currency")),
-                        type = runCatching { TransactionType.valueOf(c.getString(c.getColumnIndexOrThrow("type"))) }
-                            .getOrDefault(TransactionType.DEBIT),
-                        merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
-                        rawMerchant = c.getString(c.getColumnIndexOrThrow("rawMerchant")),
-                        category = c.getString(c.getColumnIndexOrThrow("category")),
-                        bank = c.getString(c.getColumnIndexOrThrow("bank")),
-                        accountLast4 = c.getString(c.getColumnIndexOrThrow("accountLast4")),
-                        paymentRail = runCatching { PaymentRail.valueOf(c.getString(c.getColumnIndexOrThrow("paymentRail"))) }
-                            .getOrDefault(PaymentRail.OTHER),
+                        id = c.getString(idIdx),
+                        amount = c.getDouble(amtIdx),
+                        currency = c.getString(curIdx),
+                        type = runCatching { TransactionType.valueOf(c.getString(typIdx)) }.getOrDefault(TransactionType.DEBIT),
+                        merchant = c.getString(merIdx),
+                        rawMerchant = c.getString(rmeIdx),
+                        category = c.getString(catIdx),
+                        bank = c.getString(bnkIdx),
+                        accountLast4 = c.getString(accIdx),
+                        paymentRail = runCatching { PaymentRail.valueOf(c.getString(raiIdx)) }.getOrDefault(PaymentRail.OTHER),
                         balanceAfter = if (c.isNull(balIdx)) null else c.getDouble(balIdx),
-                        timestamp = c.getLong(c.getColumnIndexOrThrow("timestamp")),
-                        sender = c.getString(c.getColumnIndexOrThrow("sender")),
-                        rawSms = c.getString(c.getColumnIndexOrThrow("rawSms")),
-                        parserSource = runCatching { ParserSource.valueOf(c.getString(c.getColumnIndexOrThrow("parserSource"))) }
-                            .getOrDefault(ParserSource.LOCAL_RULES),
-                        confidence = c.getDouble(c.getColumnIndexOrThrow("confidence")),
-                        createdAt = c.getLong(c.getColumnIndexOrThrow("createdAt"))
+                        timestamp = c.getLong(tmsIdx),
+                        sender = c.getString(sndIdx),
+                        rawSms = c.getString(rawIdx),
+                        parserSource = runCatching { ParserSource.valueOf(c.getString(srcIdx)) }.getOrDefault(ParserSource.LOCAL_RULES),
+                        confidence = c.getDouble(cnfIdx),
+                        createdAt = c.getLong(creIdx)
                     )
                 )
             }

@@ -8,6 +8,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,8 +98,10 @@ class FirestoreRepository(context: Context) {
                         doc.data?.let { Transaction.fromFirestoreMap(it) }
                     }.orEmpty()
                     if (cloudList.isNotEmpty()) {
-                        localDb.upsertTransactions(cloudList)
-                        localTransactions.value = localDb.getAllTransactions()
+                        launch(Dispatchers.IO) {
+                            localDb.upsertTransactions(cloudList)
+                            localTransactions.value = localDb.getAllTransactions()
+                        }
                     }
                     _syncState.value = SyncState.CLOUD_SYNCED
                     trySend(localTransactions.value)
