@@ -362,15 +362,23 @@ private fun AccountCard(account: AccountSummary) {
                 )
             }
             Text("Spent: ${formatInr(account.totalSpent)}", style = MaterialTheme.typography.bodyMedium, color = CoralDebit)
-            if (account.latestBalance != null) {
+            if (account.estimatedBalance != null) {
                 val dateLabel = account.latestBalanceTimestamp?.let { ts ->
                     java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()).format(java.util.Date(ts))
                 }
                 Text(
-                    text = if (dateLabel != null) "Bal ($dateLabel): ${formatInr(account.latestBalance)}" else "Bal: ${formatInr(account.latestBalance)}",
+                    text = "Est. Bal: ${formatInr(account.estimatedBalance)}",
                     style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MintCredit
                 )
+                if (account.latestBalance != null && kotlin.math.abs(account.estimatedBalance - account.latestBalance) >= 1.0) {
+                    Text(
+                        text = "SMS Bal (${dateLabel ?: ""}): ${formatInr(account.latestBalance)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
                 Text("${account.transactionCount} transactions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

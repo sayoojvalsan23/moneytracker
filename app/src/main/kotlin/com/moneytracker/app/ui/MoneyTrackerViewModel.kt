@@ -130,29 +130,37 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             }
             .sortedByDescending { it.totalAmount }
 
-        // Merge blank-last4 transactions into a bank's primary account when a bank has one main account number
-        val knownLast4ByBank = transactions
+        // Only merge blank-last4 into an account if that bank has exactly ONE known account number
+        val singleLast4ByBank = transactions
             .filter { it.accountLast4.isNotBlank() }
             .groupBy { it.bank }
             .mapValues { (_, list) ->
-                list.groupingBy { it.accountLast4 }.eachCount().maxByOrNull { it.value }?.key ?: ""
+                val distinct = list.map { it.accountLast4 }.distinct()
+                if (distinct.size == 1) distinct.first() else ""
             }
 
         val accounts = transactions
             .groupBy { tx ->
-                val resolvedLast4 = tx.accountLast4.ifBlank { knownLast4ByBank[tx.bank].orEmpty() }
+                val resolvedLast4 = tx.accountLast4.ifBlank { singleLast4ByBank[tx.bank].orEmpty() }
                 "${tx.bank}|$resolvedLast4"
             }
             .map { (key, list) ->
                 val (bank, resolvedLast4) = key.split("|", limit = 2)
                 val sortedList = list.sortedByDescending { it.timestamp }
                 val latestBalTx = sortedList.firstOrNull { it.balanceAfter != null }
+                val estBal = latestBalTx?.let { anchor ->
+                    val newerTxs = sortedList.filter { it.timestamp > anchor.timestamp && it.id != anchor.id }
+                    val newerDebits = newerTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+                    val newerCredits = newerTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+                    (anchor.balanceAfter!! - newerDebits + newerCredits).coerceAtLeast(0.0)
+                }
                 AccountSummary(
                     bank = bank,
                     accountLast4 = resolvedLast4,
                     totalSpent = list.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
                     totalReceived = list.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount },
                     latestBalance = latestBalTx?.balanceAfter,
+                    estimatedBalance = estBal,
                     latestBalanceTimestamp = latestBalTx?.timestamp,
                     transactionCount = list.size
                 )
