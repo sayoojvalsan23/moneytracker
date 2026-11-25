@@ -200,7 +200,30 @@ data class MerchantSummary(
     val count: Int
 )
 
+data class MonthBucket(
+    val year: Int,
+    val month: Int, // 0..11 (Calendar.MONTH)
+    val shortLabel: String, // e.g. "Nov"
+    val fullLabel: String,  // e.g. "Nov 2026"
+    val totalSpent: Double,
+    val totalIncome: Double
+) {
+    val key: String get() = "$year-${month.toString().padStart(2, '0')}"
+}
+
 object SpendCategories {
+    val fixedCategories = setOf(
+        "Home Loan & Rent",
+        "Auto & Loan EMI",
+        "Insurance",
+        "Bills & Utilities",
+        "Kids & Education",
+        "Domestic & Services",
+        "Subscriptions",
+        "Taxes & Govt",
+        "Credit Card Bill"
+    )
+
     val all = listOf(
         "Home Loan & Rent",
         "Auto & Loan EMI",
@@ -216,7 +239,8 @@ object SpendCategories {
         "Health",
         "Kids & Education",
         "Domestic & Services",
-        "Family & Gifts",
+        "Parents & Family",
+        "Donations & Charity",
         "Entertainment",
         "Taxes & Govt",
         "Cash & ATM",

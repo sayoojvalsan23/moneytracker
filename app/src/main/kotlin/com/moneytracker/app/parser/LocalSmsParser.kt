@@ -433,9 +433,14 @@ object OnDeviceCategoryModel {
             "electrician" to 0.95, "carpenter" to 0.95, "pest control" to 0.95,
             "housekeeping" to 0.95, "salon" to 0.9, "barber" to 0.9, "tailor" to 0.9
         ),
-        "Family & Gifts" to listOf(
-            "fnp" to 0.95, "ferns n petals" to 1.0, "igp" to 0.9, "gift" to 0.85,
-            "flowers" to 0.85, "charity" to 0.95, "donation" to 0.95, "temple" to 0.9
+        "Parents & Family" to listOf(
+            "parents" to 1.0, "mom" to 0.9, "dad" to 0.9, "mother" to 0.9, "father" to 0.9,
+            "family" to 0.85, "fnp" to 0.95, "ferns n petals" to 1.0, "igp" to 0.9, "gift" to 0.85
+        ),
+        "Donations & Charity" to listOf(
+            "charity" to 1.0, "donation" to 1.0, "donate" to 1.0, "temple" to 0.95,
+            "church" to 0.95, "mosque" to 0.95, "gurudwara" to 0.95, "trust" to 0.85,
+            "foundation" to 0.85, "ketto" to 0.95, "milaap" to 0.95, "giveindia" to 1.0
         ),
         "Taxes & Govt" to listOf(
             "income tax" to 1.0, "nsdl" to 0.95, "cbdt" to 1.0, "gst" to 0.9, "challan" to 0.95,

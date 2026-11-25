@@ -9,6 +9,8 @@ import com.moneytracker.app.data.AgentInsight
 import com.moneytracker.app.data.CategorySummary
 import com.moneytracker.app.data.FirestoreRepository
 import com.moneytracker.app.data.MerchantSummary
+import com.moneytracker.app.data.MonthBucket
+import com.moneytracker.app.data.SpendCategories
 import com.moneytracker.app.data.SpendDelta
 import com.moneytracker.app.data.SyncState
 import com.moneytracker.app.data.Transaction
@@ -41,7 +43,15 @@ data class MoneyTrackerUiState(
     val insights: List<AgentInsight> = emptyList(),
     val totalSpentThisMonth: Double = 0.0,
     val totalIncomeThisMonth: Double = 0.0,
+    val prevMonthSpent: Double = 0.0,
+    val momChangePercent: Int? = null,
+    val fixedSpent: Double = 0.0,
+    val lifestyleSpent: Double = 0.0,
+    val investmentsSpent: Double = 0.0,
     val totalSpentAllTime: Double = 0.0,
+    val monthlyBuckets: List<MonthBucket> = emptyList(),
+    val selectedMonthKey: String? = null, // null = All Time, "2026-10" = Nov 2026
+    val selectedMonthLabel: String = "This Month",
     val categorySummaries: List<CategorySummary> = emptyList(),
     val accountSummaries: List<AccountSummary> = emptyList(),
     val topMerchants: List<MerchantSummary> = emptyList(),
@@ -82,6 +92,7 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
     private val calibrationQueueFlow = MutableStateFlow<List<Transaction>>(emptyList())
     private val calibrationTotalFlow = MutableStateFlow(0)
     private val learnedCountFlow = MutableStateFlow(localLlm.feedbackStore.getAll().size)
+    private val selectedMonthKeyFlow = MutableStateFlow<String?>(currentMonthKey())
 
     private var currentUid: String? = null
 
@@ -98,23 +109,68 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         combine(localLlm.backend, localLlm.statusLabel, calibrationQueueFlow, calibrationTotalFlow) { b, l, q, t ->
             Quad(b, l, q, t)
         },
-        learnedCountFlow
-    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel, calQueue, calTotal), learnedCount ->
-        val startOfMonth = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        combine(learnedCountFlow, selectedMonthKeyFlow) { lc, mk -> lc to mk }
+    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel, calQueue, calTotal), (learnedCount, selectedMonthKey) ->
+        val monthFmtShort = java.text.SimpleDateFormat("MMM", Locale.getDefault())
+        val monthFmtFull = java.text.SimpleDateFormat("MMM yyyy", Locale.getDefault())
 
-        val thisMonth = transactions.filter { it.timestamp >= startOfMonth }
-        val debitsScope = (if (thisMonth.any { it.type == TransactionType.DEBIT }) thisMonth else transactions)
-            .filter { it.type == TransactionType.DEBIT }
+        // Build last 6 months buckets for Mint-style trend chart
+        val buckets = (5 downTo 0).map { offset ->
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.MONTH, -offset)
+            }
+            val start = cal.timeInMillis
+            val end = (cal.clone() as Calendar).apply { add(Calendar.MONTH, 1) }.timeInMillis
+            val monthTxs = transactions.filter { it.timestamp in start until end }
+            MonthBucket(
+                year = cal.get(Calendar.YEAR),
+                month = cal.get(Calendar.MONTH),
+                shortLabel = monthFmtShort.format(cal.time),
+                fullLabel = monthFmtFull.format(cal.time),
+                totalSpent = monthTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
+                totalIncome = monthTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+            )
+        }
 
-        val totalSpentMonth = thisMonth.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-        val totalIncomeMonth = thisMonth.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val activeBucketIdx = selectedMonthKey?.let { key -> buckets.indexOfFirst { it.key == key } } ?: -1
+        val activeBucket = buckets.getOrNull(activeBucketIdx)
+        val prevBucket = if (activeBucketIdx > 0) buckets.getOrNull(activeBucketIdx - 1) else null
+
+        val scopedTransactions = if (activeBucket != null) {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.YEAR, activeBucket.year)
+                set(Calendar.MONTH, activeBucket.month)
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val start = cal.timeInMillis
+            val end = (cal.clone() as Calendar).apply { add(Calendar.MONTH, 1) }.timeInMillis
+            transactions.filter { it.timestamp in start until end }
+        } else {
+            transactions
+        }
+
+        val debitsScope = scopedTransactions.filter { it.type == TransactionType.DEBIT }
+        val totalSpentSelected = debitsScope.sumOf { it.amount }
+        val totalIncomeSelected = scopedTransactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
         val totalSpentAll = transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+
+        val prevSpent = prevBucket?.totalSpent ?: 0.0
+        val momPct = if (activeBucket != null && prevSpent > 0.0) {
+            (((totalSpentSelected - prevSpent) / prevSpent) * 100.0).toInt()
+        } else null
+
+        val fixedSpent = debitsScope.filter { it.category in SpendCategories.fixedCategories }.sumOf { it.amount }
+        val investmentsSpent = debitsScope.filter { it.category == "Investments" }.sumOf { it.amount }
+        val lifestyleSpent = (totalSpentSelected - fixedSpent - investmentsSpent).coerceAtLeast(0.0)
 
         val scopeTotal = debitsScope.sumOf { it.amount }.coerceAtLeast(1.0)
         val categories = debitsScope
@@ -196,9 +252,17 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             filteredTransactions = filtered,
             deltas = deltas,
             insights = insights,
-            totalSpentThisMonth = totalSpentMonth,
-            totalIncomeThisMonth = totalIncomeMonth,
+            totalSpentThisMonth = totalSpentSelected,
+            totalIncomeThisMonth = totalIncomeSelected,
+            prevMonthSpent = prevSpent,
+            momChangePercent = momPct,
+            fixedSpent = fixedSpent,
+            lifestyleSpent = lifestyleSpent,
+            investmentsSpent = investmentsSpent,
             totalSpentAllTime = totalSpentAll,
+            monthlyBuckets = buckets,
+            selectedMonthKey = selectedMonthKey,
+            selectedMonthLabel = activeBucket?.fullLabel ?: "All Time",
             categorySummaries = categories,
             accountSummaries = accounts,
             topMerchants = topMerchants,
@@ -424,11 +488,17 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun selectMonth(monthKey: String?) { selectedMonthKeyFlow.value = monthKey }
     fun setSearchQuery(q: String) { searchQueryFlow.value = q }
     fun setBankFilter(bank: String?) { bankFilterFlow.value = if (bankFilterFlow.value == bank) null else bank }
     fun setTypeFilter(type: TransactionType?) { typeFilterFlow.value = if (typeFilterFlow.value == type) null else type }
     fun setCategoryFilter(cat: String?) { categoryFilterFlow.value = if (categoryFilterFlow.value == cat) null else cat }
     fun dismissBanner() { statusBannerFlow.value = null }
+
+    private fun currentMonthKey(): String {
+        val cal = Calendar.getInstance()
+        return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH).toString().padStart(2, '0')}"
+    }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

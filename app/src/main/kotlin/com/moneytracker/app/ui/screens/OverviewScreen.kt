@@ -21,14 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,13 +44,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.moneytracker.app.data.AccountSummary
 import com.moneytracker.app.data.CategorySummary
-import com.moneytracker.app.data.SyncState
+import com.moneytracker.app.data.MonthBucket
 import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.formatInr
 import com.moneytracker.app.parser.FeedbackLabel
 import com.moneytracker.app.ui.MoneyTrackerUiState
+import com.moneytracker.app.ui.theme.AmberWarn
 import com.moneytracker.app.ui.theme.CoralDebit
 import com.moneytracker.app.ui.theme.MintCredit
+
+private val CategoryPalette = listOf(
+    Color(0xFF0F9D7A),
+    Color(0xFF3B82F6),
+    Color(0xFFF59E0B),
+    Color(0xFFEC4899),
+    Color(0xFF8B5CF6),
+    Color(0xFF14B8A6),
+    Color(0xFFEF4444),
+    Color(0xFF06B6D4)
+)
 
 @Composable
 fun OverviewScreen(
@@ -60,114 +72,53 @@ fun OverviewScreen(
     onStartCalibration: () -> Unit,
     onAnswerCalibration: (Transaction, FeedbackLabel) -> Unit,
     onSkipCalibration: () -> Unit,
+    onSelectMonth: (String?) -> Unit,
     onLoadSampleData: () -> Unit,
     onCategoryClick: (String) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Sync status pill
+        // Mint-style clean top bar with Sync & Calibrate icons
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("MoneyTracker", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = state.syncMessage,
+                        text = state.localLlmStatus,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = if (state.syncState == SyncState.CLOUD_SYNCED) {
-                        MintCredit.copy(alpha = 0.16f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    }
-                ) {
-                    Icon(
-                        imageVector = if (state.syncState == SyncState.CLOUD_SYNCED) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                        contentDescription = "Sync status",
-                        tint = if (state.syncState == SyncState.CLOUD_SYNCED) MintCredit else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp).size(20.dp)
-                    )
-                }
-            }
-        }
-
-        // Hero Monthly Spend Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "Spent This Month",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = formatInr(state.totalSpentThisMonth),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        MetricPill("Income (Month)", formatInr(state.totalIncomeThisMonth), MintCredit)
-                        MetricPill("All-Time Spend", formatInr(state.totalSpentAllTime), CoralDebit)
-                        MetricPill("Synced Txns", "${state.transactions.size}", MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                }
-            }
-        }
-
-        // Scan SMS Action Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sms,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("On-Device AI SMS Engine", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = state.localLlmStatus,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = if (hasSmsPermission) {
-                                    "Scans ICICI, HDFC, SBI & UPI SMS locally and syncs to Firestore."
-                                } else {
-                                    "Grant SMS permission to automatically parse all past & live bank SMS."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (hasSmsPermission) {
+                        IconButton(onClick = onStartCalibration, enabled = !state.scanProgress.isScanning) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "Calibrate AI", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                    IconButton(onClick = onRequestScanSms, enabled = !state.scanProgress.isScanning) {
+                        Icon(Icons.Rounded.Sync, contentDescription = "Scan SMS", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
 
-                    if (state.scanProgress.isScanning) {
+        // Live Scan Progress Strip (only visible while scanning)
+        if (state.scanProgress.isScanning) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val progress = if (state.scanProgress.totalMessages > 0) {
                             state.scanProgress.scannedMessages.toFloat() / state.scanProgress.totalMessages
                         } else 0f
@@ -177,48 +128,43 @@ fun OverviewScreen(
                         )
                         Text(
                             text = state.scanProgress.phaseLabel.ifBlank {
-                                "Scanned ${state.scanProgress.scannedMessages}/${state.scanProgress.totalMessages} SMS • ${state.scanProgress.matchedTransactions} bank txns found"
+                                "Scanning ${state.scanProgress.scannedMessages}/${state.scanProgress.totalMessages}..."
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onRequestScanSms,
-                            enabled = !state.scanProgress.isScanning,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (hasSmsPermission) "Scan All SMS" else "Allow & Scan")
-                        }
-                        if (hasSmsPermission) {
-                            OutlinedButton(
-                                onClick = onStartCalibration,
-                                enabled = !state.scanProgress.isScanning
-                            ) {
-                                Text("Calibrate (5)")
-                            }
-                        } else if (state.transactions.isEmpty()) {
-                            OutlinedButton(onClick = onLoadSampleData) {
-                                Text("Sample ICICI")
-                            }
-                        }
-                    }
-                    if (state.learnedExamplesCount > 0) {
-                        Text(
-                            text = "✓ ${state.learnedExamplesCount} user-taught example(s) active in Gemini Nano prompt",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MintCredit
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
             }
         }
 
-        // Interactive 5-Question AI Calibration Card
+        // First-time Onboarding CTA (only when no transactions yet)
+        if (state.transactions.isEmpty() && !state.scanProgress.isScanning) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Import Your Bank SMS", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Scan your ICICI, HDFC, SBI & UPI SMS locally on-device to see your monthly cashflow and category breakdown.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onRequestScanSms, modifier = Modifier.weight(1f)) {
+                                Text(if (hasSmsPermission) "Scan All SMS" else "Allow & Scan SMS")
+                            }
+                            OutlinedButton(onClick = onLoadSampleData) {
+                                Text("Sample")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Interactive 5-SMS Calibration Card (when active)
         val currentCal = state.calibrationQueue.firstOrNull()
         if (currentCal != null) {
             item {
@@ -230,7 +176,7 @@ fun OverviewScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Train AI ($step of ${state.calibrationTotal})", style = MaterialTheme.typography.titleMedium)
+                            Text("Calibrate AI ($step of ${state.calibrationTotal})", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 text = "Skip",
                                 style = MaterialTheme.typography.labelMedium,
@@ -240,50 +186,143 @@ fun OverviewScreen(
                         }
                         Text(
                             text = if (currentCal.id.startsWith("skipped_")) {
-                                "We SKIPPED this SMS — was it actually a transaction? (${currentCal.sender})"
+                                "Skipped SMS — was this actually a transaction? (${currentCal.sender})"
                             } else {
-                                "We COUNTED this as a transaction — is it real? (${currentCal.sender})"
+                                "Counted as transaction — is this real? (${currentCal.sender})"
                             },
                             style = MaterialTheme.typography.labelMedium
                         )
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface
-                        ) {
-                            Text(
-                                text = currentCal.rawSms.take(220),
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(10.dp)
-                            )
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface) {
+                            Text(currentCal.rawSms.take(220), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(10.dp))
                         }
                         Text(
-                            text = "Model guess: ${formatInr(currentCal.amount)} • ${currentCal.type} • ${currentCal.merchant} (${currentCal.category})",
+                            text = "Guess: ${formatInr(currentCal.amount)} • ${currentCal.type} • ${currentCal.merchant} (${currentCal.category})",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.DEBIT) },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Debit") }
-                            Button(
-                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.CREDIT) },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Credit") }
-                            OutlinedButton(
-                                onClick = { onAnswerCalibration(currentCal, FeedbackLabel.IGNORE) },
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Promo") }
+                            Button(onClick = { onAnswerCalibration(currentCal, FeedbackLabel.DEBIT) }, modifier = Modifier.weight(1f)) { Text("Debit") }
+                            Button(onClick = { onAnswerCalibration(currentCal, FeedbackLabel.CREDIT) }, modifier = Modifier.weight(1f)) { Text("Credit") }
+                            OutlinedButton(onClick = { onAnswerCalibration(currentCal, FeedbackLabel.IGNORE) }, modifier = Modifier.weight(1f)) { Text("Promo") }
                         }
                     }
                 }
             }
         }
 
-        // Accounts & Banks horizontal cards
+        // Mint-style Month Selector Pills
+        if (state.monthlyBuckets.isNotEmpty()) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.monthlyBuckets.reversed()) { bucket ->
+                        FilterChip(
+                            selected = state.selectedMonthKey == bucket.key,
+                            onClick = { onSelectMonth(bucket.key) },
+                            label = { Text(bucket.fullLabel) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.selectedMonthKey == null,
+                            onClick = { onSelectMonth(null) },
+                            label = { Text("All Time") }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Mint Cashflow Hero Card (Spent vs Income + MoM Delta + Net Cashflow)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Spent • ${state.selectedMonthLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = formatInr(state.totalSpentThisMonth),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        state.momChangePercent?.let { pct ->
+                            val isUp = pct > 0
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = (if (isUp) CoralDebit else MintCredit).copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = if (isUp) "▲ $pct% vs prev" else "▼ ${kotlin.math.abs(pct)}% vs prev",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isUp) CoralDebit else MintCredit,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Mint-style Income vs Spending Cashflow Bars
+                    val maxFlow = maxOf(state.totalIncomeThisMonth, state.totalSpentThisMonth, 1.0)
+                    CashflowBar("Income", state.totalIncomeThisMonth, (state.totalIncomeThisMonth / maxFlow).toFloat(), MintCredit)
+                    CashflowBar("Spending", state.totalSpentThisMonth, (state.totalSpentThisMonth / maxFlow).toFloat(), CoralDebit)
+
+                    val net = state.totalIncomeThisMonth - state.totalSpentThisMonth
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Net Cashflow", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = formatInr(net, showSign = true, isCredit = net >= 0),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (net >= 0) MintCredit else CoralDebit
+                        )
+                    }
+                }
+            }
+        }
+
+        // Mint 6-Month Spending Trend Bar Chart (Tap any bar to switch month!)
+        if (state.monthlyBuckets.any { it.totalSpent > 0.0 }) {
+            item {
+                MonthlyTrendChartCard(
+                    buckets = state.monthlyBuckets,
+                    selectedKey = state.selectedMonthKey,
+                    onSelectMonth = onSelectMonth
+                )
+            }
+        }
+
+        // Fixed vs Lifestyle vs Investments Split Card
+        if (state.totalSpentThisMonth > 0.0) {
+            item {
+                FixedVsLifestyleCard(
+                    fixed = state.fixedSpent,
+                    lifestyle = state.lifestyleSpent,
+                    investments = state.investmentsSpent,
+                    total = state.totalSpentThisMonth
+                )
+            }
+        }
+
+        // Accounts & Banks Row
         if (state.accountSummaries.isNotEmpty()) {
             item {
-                Text("Accounts & Banks", style = MaterialTheme.typography.titleLarge)
+                Text("Accounts", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.accountSummaries) { account ->
@@ -293,13 +332,15 @@ fun OverviewScreen(
             }
         }
 
-        // Category Breakdown
+        // Mint-style Color-Coded Category Breakdown
         if (state.categorySummaries.isNotEmpty()) {
             item {
-                Text("Where Your Money Goes", style = MaterialTheme.typography.titleLarge)
+                Text("Spending by Category • ${state.selectedMonthLabel}", style = MaterialTheme.typography.titleLarge)
             }
-            items(state.categorySummaries) { summary ->
-                CategoryBarRow(summary = summary, onClick = { onCategoryClick(summary.category) })
+            items(state.categorySummaries.indices.toList()) { idx ->
+                val summary = state.categorySummaries[idx]
+                val color = CategoryPalette[idx % CategoryPalette.size]
+                CategoryBarRow(summary = summary, barColor = color, onClick = { onCategoryClick(summary.category) })
             }
         }
 
@@ -336,10 +377,119 @@ fun OverviewScreen(
 }
 
 @Composable
-private fun MetricPill(label: String, value: String, color: Color) {
+private fun CashflowBar(label: String, amount: Double, fraction: Float, color: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatInr(amount), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = color)
+        }
+        Box(
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).height(7.dp).clip(RoundedCornerShape(4.dp)).background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonthlyTrendChartCard(
+    buckets: List<MonthBucket>,
+    selectedKey: String?,
+    onSelectMonth: (String?) -> Unit
+) {
+    val maxVal = buckets.maxOfOrNull { it.totalSpent }?.coerceAtLeast(1.0) ?: 1.0
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("6-Month Spending Trend", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(120.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                buckets.forEach { bucket ->
+                    val isSelected = selectedKey == bucket.key
+                    val ratio = (bucket.totalSpent / maxVal).toFloat().coerceIn(0.06f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectMonth(bucket.key) }
+                            .padding(horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom
+                    ) {
+                        Text(
+                            text = if (bucket.totalSpent >= 1000) "${(bucket.totalSpent / 1000).toInt()}k" else "${bucket.totalSpent.toInt()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height((72 * ratio).dp)
+                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                )
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = bucket.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FixedVsLifestyleCard(fixed: Double, lifestyle: Double, investments: Double, total: Double) {
+    val safeTotal = total.coerceAtLeast(1.0)
+    val fixedPct = (fixed / safeTotal).toFloat().coerceIn(0f, 1f)
+    val lifePct = (lifestyle / safeTotal).toFloat().coerceIn(0f, 1f)
+    val invPct = (investments / safeTotal).toFloat().coerceIn(0f, 1f)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Fixed vs. Lifestyle Split", style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))) {
+                if (fixedPct > 0.01f) Box(Modifier.weight(fixedPct).height(10.dp).background(Color(0xFF3B82F6)))
+                if (lifePct > 0.01f) Box(Modifier.weight(lifePct).height(10.dp).background(AmberWarn))
+                if (invPct > 0.01f) Box(Modifier.weight(invPct).height(10.dp).background(MintCredit))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                SplitLegend("Fixed / EMIs", fixed, Color(0xFF3B82F6))
+                SplitLegend("Lifestyle", lifestyle, AmberWarn)
+                SplitLegend("Invested", investments, MintCredit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SplitLegend(label: String, amount: Double, color: Color) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(formatInr(amount), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -367,9 +517,9 @@ private fun AccountCard(account: AccountSummary) {
                 (System.currentTimeMillis() - account.latestBalanceTimestamp) <= 48L * 60 * 60 * 1000
             if (isBalanceFresh) {
                 val dateLabel = java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault())
-                    .format(java.util.Date(account.latestBalanceTimestamp!!))
+                    .format(java.util.Date(account.latestBalanceTimestamp))
                 Text(
-                    text = "Bal ($dateLabel): ${formatInr(account.latestBalance!!)}",
+                    text = "Bal ($dateLabel): ${formatInr(account.latestBalance)}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MintCredit
@@ -386,15 +536,19 @@ private fun AccountCard(account: AccountSummary) {
 }
 
 @Composable
-private fun CategoryBarRow(summary: CategorySummary, onClick: () -> Unit) {
+private fun CategoryBarRow(summary: CategorySummary, barColor: Color, onClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(summary.category, style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(barColor))
+                    Spacer(Modifier.width(8.dp))
+                    Text(summary.category, style = MaterialTheme.typography.titleMedium)
+                }
                 Text(
                     text = "${formatInr(summary.totalAmount)} (${summary.sharePercent.toInt()}%)",
                     style = MaterialTheme.typography.titleMedium,
@@ -413,11 +567,11 @@ private fun CategoryBarRow(summary: CategorySummary, onClick: () -> Unit) {
                         .fillMaxWidth(fraction = (summary.sharePercent / 100f).coerceIn(0.03f, 1f))
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(barColor)
                 )
             }
             Text(
-                text = "${summary.transactionCount} transaction(s) • Tap to filter",
+                text = "${summary.transactionCount} transaction(s) • Tap to drill down",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

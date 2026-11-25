@@ -132,6 +132,7 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                     onStartCalibration = vm::startFiveSmsCalibration,
                     onAnswerCalibration = vm::answerCalibration,
                     onSkipCalibration = vm::skipCalibration,
+                    onSelectMonth = vm::selectMonth,
                     onLoadSampleData = { vm.loadSampleIciciData() },
                     onCategoryClick = { cat ->
                         vm.setCategoryFilter(cat)
