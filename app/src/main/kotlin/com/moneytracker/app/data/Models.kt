@@ -188,6 +188,7 @@ data class AccountSummary(
     val totalSpent: Double,
     val totalReceived: Double,
     val latestBalance: Double?,
+    val latestBalanceTimestamp: Long? = null,
     val transactionCount: Int
 )
 

@@ -68,13 +68,20 @@ class FeedbackMemoryStore(context: Context) {
         prefs.edit().putString(KEY_EXAMPLES, arr.toString()).apply()
     }
 
-    /** Formats learned user feedback into compact few-shot prompt examples for Gemini Nano. */
-    fun buildFewShotPromptBlock(): String {
-        val examples = getAll().take(6)
-        if (examples.isEmpty()) return ""
+    /** Formats learned user feedback into compact few-shot prompt examples, prioritizing same-sender matches. */
+    fun buildFewShotPromptBlock(sender: String = ""): String {
+        val all = getAll()
+        if (all.isEmpty()) return ""
+        val prioritized = if (sender.isNotBlank()) {
+            val sameSender = all.filter { it.sender.equals(sender, ignoreCase = true) }
+            val others = all.filterNot { it.sender.equals(sender, ignoreCase = true) }
+            (sameSender + others).take(6)
+        } else {
+            all.take(6)
+        }
         return buildString {
             append("\nUSER-TAUGHT EXAMPLES (follow these strictly):\n")
-            examples.forEach { ex ->
+            prioritized.forEach { ex ->
                 val expected = when (ex.label) {
                     FeedbackLabel.IGNORE -> """{"is_tx":false}"""
                     FeedbackLabel.DEBIT -> """{"is_tx":true,"type":"DEBIT","merchant":"${ex.merchant}","category":"${ex.category}"}"""

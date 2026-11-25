@@ -130,16 +130,30 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             }
             .sortedByDescending { it.totalAmount }
 
+        // Merge blank-last4 transactions into a bank's primary account when a bank has one main account number
+        val knownLast4ByBank = transactions
+            .filter { it.accountLast4.isNotBlank() }
+            .groupBy { it.bank }
+            .mapValues { (_, list) ->
+                list.groupingBy { it.accountLast4 }.eachCount().maxByOrNull { it.value }?.key ?: ""
+            }
+
         val accounts = transactions
-            .groupBy { "${it.bank}|${it.accountLast4}" }
-            .map { (_, list) ->
-                val first = list.first()
+            .groupBy { tx ->
+                val resolvedLast4 = tx.accountLast4.ifBlank { knownLast4ByBank[tx.bank].orEmpty() }
+                "${tx.bank}|$resolvedLast4"
+            }
+            .map { (key, list) ->
+                val (bank, resolvedLast4) = key.split("|", limit = 2)
+                val sortedList = list.sortedByDescending { it.timestamp }
+                val latestBalTx = sortedList.firstOrNull { it.balanceAfter != null }
                 AccountSummary(
-                    bank = first.bank,
-                    accountLast4 = first.accountLast4,
+                    bank = bank,
+                    accountLast4 = resolvedLast4,
                     totalSpent = list.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
                     totalReceived = list.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount },
-                    latestBalance = list.firstOrNull { it.balanceAfter != null }?.balanceAfter,
+                    latestBalance = latestBalTx?.balanceAfter,
+                    latestBalanceTimestamp = latestBalTx?.timestamp,
                     transactionCount = list.size
                 )
             }
@@ -312,18 +326,19 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
      */
     fun startFiveSmsCalibration() {
         viewModelScope.launch {
-            statusBannerFlow.value = "Picking 5 sample SMS to calibrate your AI model..."
+            statusBannerFlow.value = "Picking 3 detected + 2 skipped SMS for 2-way calibration..."
             val quickSample = scanner.scanAllInbox(llmEngine = null)
-            val diverse = quickSample
+            val detected = quickSample
                 .sortedBy { it.confidence }
                 .distinctBy { "${it.sender}|${it.bank}|${it.type}" }
-                .take(5)
-                .ifEmpty { quickSample.take(5) }
-            if (diverse.isEmpty()) {
-                statusBannerFlow.value = "No candidate bank SMS found to calibrate."
+                .take(3)
+            val skipped = scanner.sampleSkippedBorderlineSms(limit = 2)
+            val combined = (detected + skipped).ifEmpty { quickSample.take(5) }
+            if (combined.isEmpty()) {
+                statusBannerFlow.value = "No SMS found to calibrate."
             } else {
-                calibrationQueueFlow.value = diverse
-                calibrationTotalFlow.value = diverse.size
+                calibrationQueueFlow.value = combined
+                calibrationTotalFlow.value = combined.size
             }
         }
     }

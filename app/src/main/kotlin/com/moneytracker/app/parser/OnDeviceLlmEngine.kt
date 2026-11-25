@@ -153,7 +153,7 @@ class OnDeviceLlmEngine(private val context: Context) {
 
         val cleanBody = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
         val categories = SpendCategories.all.joinToString(", ")
-        val learnedBlock = feedbackStore.buildFewShotPromptBlock()
+        val learnedBlock = feedbackStore.buildFewShotPromptBlock(sender)
         val prompt = """
             You extract Indian bank SMS transactions.
             CRITICAL RULES:

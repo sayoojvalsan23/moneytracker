@@ -111,7 +111,7 @@ object LocalSmsParser {
     )
 
     private val accountRegex = Regex(
-        """(?i)(?:acct|a/c|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with\s*)?)?[xX*]*(\d{3,4})\b"""
+        """(?i)(?:acct|a/c|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with\s*|in\s*)?)?(?:[xX*\-]*\s*)?(\d{3,4})\b"""
     )
 
     private val iciciUpiMerchantRegex = Regex(
@@ -139,6 +139,21 @@ object LocalSmsParser {
         if (!hasTxKeyword) return false
         // Strip Avl Lmt / Avl Bal before checking if a real transaction amount exists
         val bodyWithoutLimits = limitOrBalanceRegex.replace(cleanBody, " ")
+        return currencyAmountRegex.containsMatchIn(bodyWithoutLimits)
+    }
+
+    /**
+     * Identifies borderline/skipped SMS that had a currency amount or bank sender
+     * so 2-way Calibration can ask the user if any of these were false negatives.
+     */
+    fun isSkippedBorderlineSms(sender: String, body: String): Boolean {
+        if (isCandidateBankSms(sender, body)) return false
+        val clean = body.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        if (clean.length < 18) return false
+        if (Regex("""\botp\b|\bone time password\b|\bverification code\b""", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+            return false
+        }
+        val bodyWithoutLimits = limitOrBalanceRegex.replace(clean, " ")
         return currencyAmountRegex.containsMatchIn(bodyWithoutLimits)
     }
 

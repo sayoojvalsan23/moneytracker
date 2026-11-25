@@ -239,7 +239,11 @@ fun OverviewScreen(
                             )
                         }
                         Text(
-                            text = "Is this a real transaction? (${currentCal.sender})",
+                            text = if (currentCal.id.startsWith("skipped_")) {
+                                "We SKIPPED this SMS — was it actually a transaction? (${currentCal.sender})"
+                            } else {
+                                "We COUNTED this as a transaction — is it real? (${currentCal.sender})"
+                            },
                             style = MaterialTheme.typography.labelMedium
                         )
                         Surface(
@@ -359,7 +363,14 @@ private fun AccountCard(account: AccountSummary) {
             }
             Text("Spent: ${formatInr(account.totalSpent)}", style = MaterialTheme.typography.bodyMedium, color = CoralDebit)
             if (account.latestBalance != null) {
-                Text("Bal: ${formatInr(account.latestBalance)}", style = MaterialTheme.typography.labelMedium, color = MintCredit)
+                val dateLabel = account.latestBalanceTimestamp?.let { ts ->
+                    java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()).format(java.util.Date(ts))
+                }
+                Text(
+                    text = if (dateLabel != null) "Bal ($dateLabel): ${formatInr(account.latestBalance)}" else "Bal: ${formatInr(account.latestBalance)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MintCredit
+                )
             } else {
                 Text("${account.transactionCount} transactions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

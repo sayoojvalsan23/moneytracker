@@ -111,4 +111,48 @@ class SmsInboxScanner(private val context: Context) {
 
         parsed
     }
+
+    /**
+     * Samples up to [limit] skipped borderline SMS (that had an amount but were filtered out)
+     * so 2-way Calibration can catch false negatives as well as false positives.
+     */
+    suspend fun sampleSkippedBorderlineSms(limit: Int = 2): List<Transaction> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<Transaction>()
+        val seenSenders = HashSet<String>()
+        val projection = arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE)
+
+        context.contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${Telephony.Sms.DATE} DESC"
+        )?.use { cursor ->
+            val addressIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
+
+            while (cursor.moveToNext() && results.size < limit) {
+                val sender = cursor.getString(addressIdx) ?: ""
+                val body = cursor.getString(bodyIdx) ?: ""
+                val date = cursor.getLong(dateIdx)
+                if (LocalSmsParser.isSkippedBorderlineSms(sender, body) && seenSenders.add(sender)) {
+                    results.add(
+                        Transaction(
+                            id = "skipped_${date}",
+                            amount = 0.0,
+                            merchant = "Skipped SMS (Promo/Other)",
+                            category = "Other",
+                            bank = LocalSmsParser.detectBank(sender, body),
+                            timestamp = date,
+                            sender = sender,
+                            rawSms = body.replace('\n', ' ').take(300),
+                            confidence = 0.2
+                        )
+                    )
+                }
+            }
+        }
+        results
+    }
 }
