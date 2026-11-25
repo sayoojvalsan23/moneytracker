@@ -144,7 +144,12 @@ fun OverviewScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("On-Device SMS Local Parser", style = MaterialTheme.typography.titleMedium)
+                            Text("On-Device AI SMS Engine", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = state.localLlmStatus,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                             Text(
                                 text = if (hasSmsPermission) {
                                     "Scans ICICI, HDFC, SBI & UPI SMS locally and syncs to Firestore."

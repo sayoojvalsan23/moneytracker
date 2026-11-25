@@ -72,6 +72,10 @@ dependencies {
   implementation(libs.firebase.auth)
   implementation(libs.kotlinx.coroutines.play.services)
 
+  // Real On-Device Local LLMs: Gemini Nano (ML Kit GenAI Prompt API) + MediaPipe GenAI (Gemma / LiteRT-LM)
+  implementation(libs.mlkit.genai.prompt)
+  implementation(libs.mediapipe.tasks.genai)
+
   // Tests
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

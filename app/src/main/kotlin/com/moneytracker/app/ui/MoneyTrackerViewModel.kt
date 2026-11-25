@@ -13,7 +13,9 @@ import com.moneytracker.app.data.SpendDelta
 import com.moneytracker.app.data.SyncState
 import com.moneytracker.app.data.Transaction
 import com.moneytracker.app.data.TransactionType
+import com.moneytracker.app.parser.LocalLlmBackend
 import com.moneytracker.app.parser.LocalSmsParser
+import com.moneytracker.app.parser.OnDeviceLlmEngine
 import com.moneytracker.app.sms.ScanProgress
 import com.moneytracker.app.sms.SmsInboxScanner
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,8 @@ data class MoneyTrackerUiState(
     val scanProgress: ScanProgress = ScanProgress(),
     val syncState: SyncState = SyncState.CONNECTING,
     val syncMessage: String = "Connecting to Firebase...",
+    val localLlmBackend: LocalLlmBackend = LocalLlmBackend.RULES_ONLY,
+    val localLlmStatus: String = "Checking Gemini Nano...",
     val statusBanner: String? = null,
     val qaHistory: List<QaMessage> = emptyList()
 )
@@ -57,6 +61,7 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
 
     private val repository = FirestoreRepository()
     private val scanner = SmsInboxScanner(application.applicationContext)
+    private val localLlm = OnDeviceLlmEngine(application.applicationContext)
 
     private val transactionsFlow = MutableStateFlow<List<Transaction>>(emptyList())
     private val deltasFlow = MutableStateFlow<List<SpendDelta>>(emptyList())
@@ -81,8 +86,9 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         },
         combine(repository.syncState, repository.syncMessage, statusBannerFlow, qaHistoryFlow) { st, msg, banner, qa ->
             Quad(st, msg, banner, qa)
-        }
-    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa) ->
+        },
+        combine(localLlm.backend, localLlm.statusLabel) { b, l -> b to l }
+    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa), (llmBackend, llmLabel) ->
         val startOfMonth = Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
             set(Calendar.HOUR_OF_DAY, 0)
@@ -171,6 +177,8 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
             scanProgress = scan,
             syncState = syncState,
             syncMessage = syncMsg,
+            localLlmBackend = llmBackend,
+            localLlmStatus = llmLabel,
             statusBanner = banner,
             qaHistory = qa
         )
@@ -182,6 +190,7 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
 
     init {
         viewModelScope.launch {
+            launch { localLlm.initialize() }
             val uid = repository.ensureSignedIn()
             currentUid = uid
             launch { repository.observeTransactions(uid).collect { transactionsFlow.value = it } }
@@ -190,15 +199,26 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    override fun onCleared() {
+        localLlm.close()
+        super.onCleared()
+    }
+
     fun scanAllSmsInbox() {
         if (scanProgressFlow.value.isScanning) return
         viewModelScope.launch {
             statusBannerFlow.value = "Scanning SMS inbox locally on-device..."
             scanProgressFlow.value = ScanProgress(isScanning = true)
             try {
-                val parsed = scanner.scanAllInbox { progress ->
+                val rawParsed = scanner.scanAllInbox { progress ->
                     scanProgressFlow.value = progress
                 }
+                // Run real on-device Gemini Nano / MediaPipe Gemma on ambiguous/low-confidence SMS
+                val parsed = if (localLlm.backend.value != LocalLlmBackend.RULES_ONLY) {
+                    rawParsed.map { tx ->
+                        if (tx.confidence < 0.75 || tx.category == "Other") localLlm.enrichTransaction(tx) else tx
+                    }
+                } else rawParsed
                 val newCount = repository.upsertTransactions(currentUid, parsed)
                 val allNow = transactionsFlow.value.ifEmpty { parsed }
                 val analysis = DeltaAndAgentEngine.runHolisticAnalysis(allNow)
@@ -263,8 +283,12 @@ class MoneyTrackerViewModel(application: Application) : AndroidViewModel(applica
     fun askLedger(question: String) {
         val trimmed = question.trim()
         if (trimmed.isEmpty()) return
-        val answer = DeltaAndAgentEngine.answerQuestion(trimmed, transactionsFlow.value)
-        qaHistoryFlow.value = listOf(QaMessage(trimmed, answer)) + qaHistoryFlow.value.take(15)
+        viewModelScope.launch {
+            val deterministic = DeltaAndAgentEngine.answerQuestion(trimmed, transactionsFlow.value)
+            val llmAnswer = localLlm.answerWithContext(trimmed, deterministic)
+            val finalAnswer = llmAnswer ?: deterministic
+            qaHistoryFlow.value = listOf(QaMessage(trimmed, finalAnswer)) + qaHistoryFlow.value.take(15)
+        }
     }
 
     fun setSearchQuery(q: String) { searchQueryFlow.value = q }
