@@ -1,0 +1,283 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (MoneyTracker - Project: moneytracker-31515)
+// ===============================================================
+//
+// Authentication:
+//   Firebase Auth (Anonymous Auth or signed-in user).
+//   All user data is strictly scoped to /users/{userId}/... where
+//   request.auth != null && request.auth.uid == userId.
+//   The root /users/{userId} document and all unspecified paths are
+//   denied by default.
+//
+// Collection: /users/{userId}/transactions/{txId}
+// Document ID: txId (string, must match data.id, 1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == txId, 1..128 chars)
+//   - amount: number (required, > 0, <= 1e12)
+//   - currency: string (required, 3 alpha chars e.g. 'INR', 'USD')
+//   - type: string (required, enum: 'DEBIT' | 'CREDIT')
+//   - merchant: string (required, <= 120 chars)
+//   - rawMerchant: string (required, <= 200 chars)
+//   - category: string (required, 1..50 chars)
+//   - bank: string (required, <= 40 chars)
+//   - accountLast4: string (required, <= 10 chars)
+//   - paymentRail: string (required, <= 30 chars)
+//   - balanceAfter: number | null (optional, -1e12..1e12 if number)
+//   - timestamp: number (required, epoch ms, 0..4102444800000)
+//   - sender: string (required, <= 60 chars)
+//   - rawSms: string (required, <= 1000 chars)
+//   - parserSource: string (required, enum: 'LOCAL_RULES' | 'LOCAL_LLM')
+//   - confidence: number (required, 0..1)
+//   - createdAt: number (required, immutable, epoch ms, 0..4102444800000)
+//
+// Collection: /users/{userId}/deltas/{deltaId}
+// Document ID: deltaId (string, must match data.id, 1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == deltaId, 1..128 chars)
+//   - txId: string (required, immutable, 1..128 chars)
+//   - kind: string (required, 1..60 chars)
+//   - severity: string (required, enum: 'LOW' | 'MEDIUM' | 'HIGH')
+//   - title: string (required, 1..200 chars)
+//   - summary: string (required, <= 1000 chars)
+//   - amount: number (required, -1e12..1e12)
+//   - category: string (required, <= 50 chars)
+//   - merchant: string (required, <= 120 chars)
+//   - timestamp: number (required, epoch ms, 0..4102444800000)
+//   - resolved: bool (required)
+//
+// Collection: /users/{userId}/insights/{insightId}
+// Document ID: insightId (string, must match data.id, 1..128 chars)
+// Fields:
+//   - id: string (required, immutable, == insightId, 1..128 chars)
+//   - deltaId: string | null (optional, <= 128 chars if string)
+//   - title: string (required, 1..200 chars)
+//   - analystFinding: string (required, <= 2000 chars)
+//   - auditorFinding: string (required, <= 2000 chars)
+//   - advisorAction: string (required, <= 2000 chars)
+//   - severity: string (required, enum: 'LOW' | 'MEDIUM' | 'HIGH')
+//   - timestamp: number (required, epoch ms, 0..4102444800000)
+//   - read: bool (required)
+//
+// Collection: /users/{userId}/meta/{docId}
+// Document ID: docId in ['syncState', 'budgets']
+// Fields:
+//   - Bounded map (<= 20 keys for syncState, <= 50 keys for budgets)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated (including Anonymous Auth)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID hasn't been tampered with on create (if present)
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update (if present)
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate epoch millisecond timestamp bounds (1970..2100)
+    function isValidEpochMs(val) {
+      return val is number && val >= 0 && val <= 4102444800000;
+    }
+
+    // Validate severity enum
+    function isValidSeverity(val) {
+      return val is string && val in ['LOW', 'MEDIUM', 'HIGH'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidTransaction(txId, data) {
+      return hasRequiredFields([
+               'id', 'amount', 'currency', 'type', 'merchant', 'rawMerchant',
+               'category', 'bank', 'accountLast4', 'paymentRail', 'timestamp',
+               'sender', 'rawSms', 'parserSource', 'confidence', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id', 'amount', 'currency', 'type', 'merchant', 'rawMerchant',
+               'category', 'bank', 'accountLast4', 'paymentRail', 'balanceAfter',
+               'timestamp', 'sender', 'rawSms', 'parserSource', 'confidence',
+               'createdAt'
+             ]) &&
+             isValidString(data.id, 1, 128) &&
+             data.id == txId &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000000000 &&
+             data.currency is string && data.currency.size() == 3 && data.currency.matches('^[A-Za-z]{3}$') &&
+             data.type is string && data.type in ['DEBIT', 'CREDIT'] &&
+             isValidString(data.merchant, 0, 120) &&
+             isValidString(data.rawMerchant, 0, 200) &&
+             isValidString(data.category, 1, 50) &&
+             isValidString(data.bank, 0, 40) &&
+             isValidString(data.accountLast4, 0, 10) &&
+             isValidString(data.paymentRail, 0, 30) &&
+             (!('balanceAfter' in data) || data.balanceAfter == null ||
+               (data.balanceAfter is number && data.balanceAfter >= -1000000000000 && data.balanceAfter <= 1000000000000)) &&
+             isValidEpochMs(data.timestamp) &&
+             isValidString(data.sender, 0, 60) &&
+             isValidString(data.rawSms, 0, 1000) &&
+             data.parserSource is string && data.parserSource in ['LOCAL_RULES', 'LOCAL_LLM'] &&
+             data.confidence is number && data.confidence >= 0 && data.confidence <= 1 &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidDelta(deltaId, data) {
+      return hasRequiredFields([
+               'id', 'txId', 'kind', 'severity', 'title', 'summary',
+               'amount', 'category', 'merchant', 'timestamp', 'resolved'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id', 'txId', 'kind', 'severity', 'title', 'summary',
+               'amount', 'category', 'merchant', 'timestamp', 'resolved'
+             ]) &&
+             isValidString(data.id, 1, 128) &&
+             data.id == deltaId &&
+             isValidString(data.txId, 1, 128) &&
+             isValidString(data.kind, 1, 60) &&
+             isValidSeverity(data.severity) &&
+             isValidString(data.title, 1, 200) &&
+             isValidString(data.summary, 0, 1000) &&
+             data.amount is number && data.amount >= -1000000000000 && data.amount <= 1000000000000 &&
+             isValidString(data.category, 0, 50) &&
+             isValidString(data.merchant, 0, 120) &&
+             isValidEpochMs(data.timestamp) &&
+             data.resolved is bool;
+    }
+
+    function isValidInsight(insightId, data) {
+      return hasRequiredFields([
+               'id', 'title', 'analystFinding', 'auditorFinding',
+               'advisorAction', 'severity', 'timestamp', 'read'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id', 'deltaId', 'title', 'analystFinding', 'auditorFinding',
+               'advisorAction', 'severity', 'timestamp', 'read'
+             ]) &&
+             isValidString(data.id, 1, 128) &&
+             data.id == insightId &&
+             (!('deltaId' in data) || data.deltaId == null || isValidString(data.deltaId, 1, 128)) &&
+             isValidString(data.title, 1, 200) &&
+             isValidString(data.analystFinding, 0, 2000) &&
+             isValidString(data.auditorFinding, 0, 2000) &&
+             isValidString(data.advisorAction, 0, 2000) &&
+             isValidSeverity(data.severity) &&
+             isValidEpochMs(data.timestamp) &&
+             data.read is bool;
+    }
+
+    function isValidMetaDoc(docId, data) {
+      return data is map &&
+             (
+               (docId == 'syncState' && data.keys().size() <= 20) ||
+               (docId == 'budgets' && data.keys().size() <= 50)
+             );
+    }
+
+    // ===============================================================
+    // User-Scoped Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // Deny direct access to /users/{userId} document itself (not used by app)
+      allow read, write: if false;
+
+      // Transactions: owner-only CRUD with strict schema & immutability
+      match /transactions/{txId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         uidUnchanged() &&
+                         isValidTransaction(txId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+                         isValidTransaction(txId, request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Deltas: owner-only CRUD with strict schema & immutability
+      match /deltas/{deltaId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         uidUnchanged() &&
+                         isValidDelta(deltaId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id', 'txId']) &&
+                         isValidDelta(deltaId, request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Insights: owner-only CRUD with strict schema & immutability
+      match /insights/{insightId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         uidUnchanged() &&
+                         isValidInsight(insightId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['id']) &&
+                         isValidInsight(insightId, request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Meta (syncState & budgets): owner-only CRUD with restricted docIds & map size bounds
+      match /meta/{docId} {
+        allow read: if isOwner(userId) && docId in ['syncState', 'budgets'];
+        allow create: if isOwner(userId) &&
+                         docId in ['syncState', 'budgets'] &&
+                         isValidMetaDoc(docId, request.resource.data);
+        allow update: if isOwner(userId) &&
+                         docId in ['syncState', 'budgets'] &&
+                         isValidMetaDoc(docId, request.resource.data);
+        allow delete: if isOwner(userId) && docId in ['syncState', 'budgets'];
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

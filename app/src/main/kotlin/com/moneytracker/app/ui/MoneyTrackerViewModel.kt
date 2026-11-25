@@ -1,0 +1,277 @@
+package com.moneytracker.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.moneytracker.app.agent.DeltaAndAgentEngine
+import com.moneytracker.app.data.AccountSummary
+import com.moneytracker.app.data.AgentInsight
+import com.moneytracker.app.data.CategorySummary
+import com.moneytracker.app.data.FirestoreRepository
+import com.moneytracker.app.data.MerchantSummary
+import com.moneytracker.app.data.SpendDelta
+import com.moneytracker.app.data.SyncState
+import com.moneytracker.app.data.Transaction
+import com.moneytracker.app.data.TransactionType
+import com.moneytracker.app.parser.LocalSmsParser
+import com.moneytracker.app.sms.ScanProgress
+import com.moneytracker.app.sms.SmsInboxScanner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.Locale
+
+data class QaMessage(
+    val question: String,
+    val answer: String
+)
+
+data class MoneyTrackerUiState(
+    val transactions: List<Transaction> = emptyList(),
+    val filteredTransactions: List<Transaction> = emptyList(),
+    val deltas: List<SpendDelta> = emptyList(),
+    val insights: List<AgentInsight> = emptyList(),
+    val totalSpentThisMonth: Double = 0.0,
+    val totalIncomeThisMonth: Double = 0.0,
+    val totalSpentAllTime: Double = 0.0,
+    val categorySummaries: List<CategorySummary> = emptyList(),
+    val accountSummaries: List<AccountSummary> = emptyList(),
+    val topMerchants: List<MerchantSummary> = emptyList(),
+    val availableBanks: List<String> = emptyList(),
+    val selectedBankFilter: String? = null,
+    val selectedTypeFilter: TransactionType? = null,
+    val selectedCategoryFilter: String? = null,
+    val searchQuery: String = "",
+    val scanProgress: ScanProgress = ScanProgress(),
+    val syncState: SyncState = SyncState.CONNECTING,
+    val syncMessage: String = "Connecting to Firebase...",
+    val statusBanner: String? = null,
+    val qaHistory: List<QaMessage> = emptyList()
+)
+
+class MoneyTrackerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = FirestoreRepository()
+    private val scanner = SmsInboxScanner(application.applicationContext)
+
+    private val transactionsFlow = MutableStateFlow<List<Transaction>>(emptyList())
+    private val deltasFlow = MutableStateFlow<List<SpendDelta>>(emptyList())
+    private val insightsFlow = MutableStateFlow<List<AgentInsight>>(emptyList())
+
+    private val scanProgressFlow = MutableStateFlow(ScanProgress())
+    private val searchQueryFlow = MutableStateFlow("")
+    private val bankFilterFlow = MutableStateFlow<String?>(null)
+    private val typeFilterFlow = MutableStateFlow<TransactionType?>(null)
+    private val categoryFilterFlow = MutableStateFlow<String?>(null)
+    private val statusBannerFlow = MutableStateFlow<String?>(null)
+    private val qaHistoryFlow = MutableStateFlow<List<QaMessage>>(emptyList())
+
+    private var currentUid: String? = null
+
+    val uiState: StateFlow<MoneyTrackerUiState> = combine(
+        combine(transactionsFlow, deltasFlow, insightsFlow, scanProgressFlow) { t, d, i, s ->
+            Quad(t, d, i, s)
+        },
+        combine(searchQueryFlow, bankFilterFlow, typeFilterFlow, categoryFilterFlow) { q, b, ty, c ->
+            Quad(q, b, ty, c)
+        },
+        combine(repository.syncState, repository.syncMessage, statusBannerFlow, qaHistoryFlow) { st, msg, banner, qa ->
+            Quad(st, msg, banner, qa)
+        }
+    ) { (transactions, deltas, insights, scan), (query, bankFilter, typeFilter, catFilter), (syncState, syncMsg, banner, qa) ->
+        val startOfMonth = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val thisMonth = transactions.filter { it.timestamp >= startOfMonth }
+        val debitsScope = (if (thisMonth.any { it.type == TransactionType.DEBIT }) thisMonth else transactions)
+            .filter { it.type == TransactionType.DEBIT }
+
+        val totalSpentMonth = thisMonth.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+        val totalIncomeMonth = thisMonth.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val totalSpentAll = transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+
+        val scopeTotal = debitsScope.sumOf { it.amount }.coerceAtLeast(1.0)
+        val categories = debitsScope
+            .groupBy { it.category }
+            .map { (cat, list) ->
+                val sum = list.sumOf { it.amount }
+                CategorySummary(
+                    category = cat,
+                    totalAmount = sum,
+                    transactionCount = list.size,
+                    sharePercent = ((sum / scopeTotal) * 100.0).toFloat()
+                )
+            }
+            .sortedByDescending { it.totalAmount }
+
+        val accounts = transactions
+            .groupBy { "${it.bank}|${it.accountLast4}" }
+            .map { (_, list) ->
+                val first = list.first()
+                AccountSummary(
+                    bank = first.bank,
+                    accountLast4 = first.accountLast4,
+                    totalSpent = list.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount },
+                    totalReceived = list.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount },
+                    latestBalance = list.firstOrNull { it.balanceAfter != null }?.balanceAfter,
+                    transactionCount = list.size
+                )
+            }
+            .sortedByDescending { it.totalSpent }
+
+        val topMerchants = debitsScope
+            .groupBy { it.merchant }
+            .map { (merchant, list) ->
+                MerchantSummary(
+                    merchant = merchant,
+                    category = list.first().category,
+                    totalAmount = list.sumOf { it.amount },
+                    count = list.size
+                )
+            }
+            .sortedByDescending { it.totalAmount }
+            .take(6)
+
+        val filtered = transactions.filter { tx ->
+            (bankFilter == null || tx.bank == bankFilter) &&
+                (typeFilter == null || tx.type == typeFilter) &&
+                (catFilter == null || tx.category == catFilter) &&
+                (query.isBlank() ||
+                    tx.merchant.contains(query, ignoreCase = true) ||
+                    tx.category.contains(query, ignoreCase = true) ||
+                    tx.bank.contains(query, ignoreCase = true) ||
+                    tx.rawSms.contains(query, ignoreCase = true))
+        }
+
+        MoneyTrackerUiState(
+            transactions = transactions,
+            filteredTransactions = filtered,
+            deltas = deltas,
+            insights = insights,
+            totalSpentThisMonth = totalSpentMonth,
+            totalIncomeThisMonth = totalIncomeMonth,
+            totalSpentAllTime = totalSpentAll,
+            categorySummaries = categories,
+            accountSummaries = accounts,
+            topMerchants = topMerchants,
+            availableBanks = transactions.map { it.bank }.distinct().sorted(),
+            selectedBankFilter = bankFilter,
+            selectedTypeFilter = typeFilter,
+            selectedCategoryFilter = catFilter,
+            searchQuery = query,
+            scanProgress = scan,
+            syncState = syncState,
+            syncMessage = syncMsg,
+            statusBanner = banner,
+            qaHistory = qa
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MoneyTrackerUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            val uid = repository.ensureSignedIn()
+            currentUid = uid
+            launch { repository.observeTransactions(uid).collect { transactionsFlow.value = it } }
+            launch { repository.observeDeltas(uid).collect { deltasFlow.value = it } }
+            launch { repository.observeInsights(uid).collect { insightsFlow.value = it } }
+        }
+    }
+
+    fun scanAllSmsInbox() {
+        if (scanProgressFlow.value.isScanning) return
+        viewModelScope.launch {
+            statusBannerFlow.value = "Scanning SMS inbox locally on-device..."
+            scanProgressFlow.value = ScanProgress(isScanning = true)
+            try {
+                val parsed = scanner.scanAllInbox { progress ->
+                    scanProgressFlow.value = progress
+                }
+                val newCount = repository.upsertTransactions(currentUid, parsed)
+                val allNow = transactionsFlow.value.ifEmpty { parsed }
+                val analysis = DeltaAndAgentEngine.runHolisticAnalysis(allNow)
+                repository.saveDeltasAndInsights(currentUid, analysis.deltas, analysis.insights)
+
+                statusBannerFlow.value = if (parsed.isEmpty()) {
+                    "Scanned ${scanProgressFlow.value.scannedMessages} SMS — no bank transactions found."
+                } else {
+                    "Synced ${parsed.size} bank txns ($newCount new) & ran multi-agent analysis."
+                }
+            } catch (e: Exception) {
+                statusBannerFlow.value = "SMS scan failed: ${e.message}"
+            } finally {
+                scanProgressFlow.value = scanProgressFlow.value.copy(isScanning = false)
+            }
+        }
+    }
+
+    fun loadSampleIciciData() {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val day = 24L * 60 * 60 * 1000
+            val samples = listOf(
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 640.00 on 25-Nov-26; SWIGGY credited. UPI:432910293847. Avl Bal: Rs 48,920.50", now - 2 * 60 * 60 * 1000),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 1,285.00 on 24-Nov-26; BLINKIT credited. UPI:432810293811. Avl Bal: Rs 49,560.50", now - 1 * day),
+                Triple("AX-ICICIB", "INR 4,899.00 spent on ICICI Bank Card XX9012 on 23-Nov-26 at AMAZON INDIA. Avl Lmt: INR 1,45,101.00.", now - 2 * day),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 649.00 on 22-Nov-26; NETFLIX credited. UPI:432610291122.", now - 3 * day),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 649.00 on 22-Oct-26; NETFLIX credited. UPI:429610291100.", now - 33 * day),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 380.00 on 21-Nov-26; UBER INDIA credited. UPI:432510293344.", now - 4 * day),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 debited for Rs 8,500.00 on 20-Nov-26; INDIGO AIRLINES credited. UPI:432410294455.", now - 5 * day),
+                Triple("VM-ICICIB", "ICICI Bank Acct XX482 credited with Rs 95,000.00 on 01-Nov-26 Info: NEFT/SALARY. Avl Bal: Rs 1,12,400.00", now - 24 * day)
+            )
+            val parsed = samples.mapNotNull { (sender, body, ts) -> LocalSmsParser.parse(sender, body, ts) }
+            repository.upsertTransactions(currentUid, parsed)
+            val analysis = DeltaAndAgentEngine.runHolisticAnalysis(transactionsFlow.value.ifEmpty { parsed })
+            repository.saveDeltasAndInsights(currentUid, analysis.deltas, analysis.insights)
+            statusBannerFlow.value = "Loaded ${parsed.size} sample ICICI transactions & ran agents."
+        }
+    }
+
+    fun rerunAgentAnalysis() {
+        viewModelScope.launch {
+            val all = transactionsFlow.value
+            val analysis = DeltaAndAgentEngine.runHolisticAnalysis(all)
+            repository.saveDeltasAndInsights(currentUid, analysis.deltas, analysis.insights)
+            statusBannerFlow.value = "Multi-agent analysis refreshed (${analysis.deltas.size} deltas)."
+        }
+    }
+
+    fun updateCategory(tx: Transaction, newCategory: String) {
+        viewModelScope.launch {
+            repository.updateTransactionCategory(currentUid, tx, newCategory)
+        }
+    }
+
+    fun resolveDelta(delta: SpendDelta) {
+        viewModelScope.launch {
+            repository.markDeltaResolved(currentUid, delta)
+        }
+    }
+
+    fun askLedger(question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        val answer = DeltaAndAgentEngine.answerQuestion(trimmed, transactionsFlow.value)
+        qaHistoryFlow.value = listOf(QaMessage(trimmed, answer)) + qaHistoryFlow.value.take(15)
+    }
+
+    fun setSearchQuery(q: String) { searchQueryFlow.value = q }
+    fun setBankFilter(bank: String?) { bankFilterFlow.value = if (bankFilterFlow.value == bank) null else bank }
+    fun setTypeFilter(type: TransactionType?) { typeFilterFlow.value = if (typeFilterFlow.value == type) null else type }
+    fun setCategoryFilter(cat: String?) { categoryFilterFlow.value = if (categoryFilterFlow.value == cat) null else cat }
+    fun dismissBanner() { statusBannerFlow.value = null }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}
