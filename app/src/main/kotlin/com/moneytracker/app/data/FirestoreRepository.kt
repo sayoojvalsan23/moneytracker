@@ -1,11 +1,13 @@
 package com.moneytracker.app.data
 
+import android.content.Context
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,30 +15,37 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 enum class SyncState { CONNECTING, CLOUD_SYNCED, LOCAL_ONLY }
 
-class FirestoreRepository {
+/**
+ * Offline-First Repository:
+ *  - Persistent Local SQLite (`LocalLedgerDb`) is ALWAYS the instant source of truth (survives restarts/reboots).
+ *  - Cloud Firestore automatically syncs in the background whenever Firebase Auth is connected.
+ */
+class FirestoreRepository(context: Context) {
 
+    private val localDb = LocalLedgerDb(context.applicationContext)
     private val auth = Firebase.auth
     private val db = Firebase.firestore
 
     private val _syncState = MutableStateFlow(SyncState.CONNECTING)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
-    private val _syncMessage = MutableStateFlow("Connecting to Firebase...")
+    private val _syncMessage = MutableStateFlow("Loaded from local SQLite • connecting to Firestore...")
     val syncMessage: StateFlow<String> = _syncMessage.asStateFlow()
 
-    // Local fallback flows in case Anonymous Auth is not yet enabled in Firebase Console
-    private val localTransactions = MutableStateFlow<List<Transaction>>(emptyList())
-    private val localDeltas = MutableStateFlow<List<SpendDelta>>(emptyList())
-    private val localInsights = MutableStateFlow<List<AgentInsight>>(emptyList())
+    // Seeded immediately from persistent local SQLite so nothing ever vanishes on restart!
+    private val localTransactions = MutableStateFlow<List<Transaction>>(localDb.getAllTransactions())
+    private val localDeltas = MutableStateFlow<List<SpendDelta>>(localDb.getAllDeltas())
+    private val localInsights = MutableStateFlow<List<AgentInsight>>(localDb.getAllInsights())
 
     suspend fun ensureSignedIn(): String? {
         val current = auth.currentUser
         if (current != null) {
             _syncState.value = SyncState.CLOUD_SYNCED
-            _syncMessage.value = "Synced to Firestore (${current.uid.take(6)})"
+            _syncMessage.value = "Local SQLite + Cloud Firestore (${current.uid.take(6)})"
             return current.uid
         }
         return try {
@@ -44,13 +53,13 @@ class FirestoreRepository {
             val uid = result.user?.uid
             if (uid != null) {
                 _syncState.value = SyncState.CLOUD_SYNCED
-                _syncMessage.value = "Synced to Firestore (${uid.take(6)})"
+                _syncMessage.value = "Local SQLite + Cloud Firestore (${uid.take(6)})"
             }
             uid
         } catch (e: Exception) {
-            Log.w(TAG, "Anonymous auth failed, using local mode: ${e.message}")
+            Log.w(TAG, "Anonymous auth failed, using persistent local SQLite: ${e.message}")
             _syncState.value = SyncState.LOCAL_ONLY
-            _syncMessage.value = "Local Mode — enable Anonymous Auth in Firebase Console for cloud sync"
+            _syncMessage.value = "Local SQLite Saved (${localTransactions.value.size} txns) • Enable Anonymous Auth for cloud sync"
             null
         }
     }
@@ -58,6 +67,8 @@ class FirestoreRepository {
     fun observeTransactions(uid: String?): Flow<List<Transaction>> {
         if (uid == null) return localTransactions
         return callbackFlow {
+            // Emit local SQLite immediately before waiting for network
+            trySend(localTransactions.value)
             val listener = db.collection("users")
                 .document(uid)
                 .collection("transactions")
@@ -66,16 +77,19 @@ class FirestoreRepository {
                     if (error != null) {
                         Log.w(TAG, "Transactions listener error: ${error.message}")
                         _syncState.value = SyncState.LOCAL_ONLY
-                        _syncMessage.value = "Firestore sync paused: ${error.message?.take(60)}"
+                        _syncMessage.value = "Local SQLite Saved • Cloud sync paused"
                         trySend(localTransactions.value)
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents?.mapNotNull { doc ->
+                    val cloudList = snapshot?.documents?.mapNotNull { doc ->
                         doc.data?.let { Transaction.fromFirestoreMap(it) }
                     }.orEmpty()
-                    localTransactions.value = list
+                    if (cloudList.isNotEmpty()) {
+                        localDb.upsertTransactions(cloudList)
+                        localTransactions.value = localDb.getAllTransactions()
+                    }
                     _syncState.value = SyncState.CLOUD_SYNCED
-                    trySend(list)
+                    trySend(localTransactions.value)
                 }
             awaitClose { listener.remove() }
         }
@@ -84,6 +98,7 @@ class FirestoreRepository {
     fun observeDeltas(uid: String?): Flow<List<SpendDelta>> {
         if (uid == null) return localDeltas
         return callbackFlow {
+            trySend(localDeltas.value)
             val listener = db.collection("users")
                 .document(uid)
                 .collection("deltas")
@@ -94,11 +109,14 @@ class FirestoreRepository {
                         trySend(localDeltas.value)
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents?.mapNotNull { doc ->
+                    val cloudList = snapshot?.documents?.mapNotNull { doc ->
                         doc.data?.let { SpendDelta.fromFirestoreMap(it) }
                     }.orEmpty()
-                    localDeltas.value = list
-                    trySend(list)
+                    if (cloudList.isNotEmpty()) {
+                        localDb.upsertDeltas(cloudList)
+                        localDeltas.value = localDb.getAllDeltas()
+                    }
+                    trySend(localDeltas.value)
                 }
             awaitClose { listener.remove() }
         }
@@ -107,6 +125,7 @@ class FirestoreRepository {
     fun observeInsights(uid: String?): Flow<List<AgentInsight>> {
         if (uid == null) return localInsights
         return callbackFlow {
+            trySend(localInsights.value)
             val listener = db.collection("users")
                 .document(uid)
                 .collection("insights")
@@ -117,20 +136,24 @@ class FirestoreRepository {
                         trySend(localInsights.value)
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents?.mapNotNull { doc ->
+                    val cloudList = snapshot?.documents?.mapNotNull { doc ->
                         doc.data?.let { AgentInsight.fromFirestoreMap(it) }
                     }.orEmpty()
-                    localInsights.value = list
-                    trySend(list)
+                    if (cloudList.isNotEmpty()) {
+                        localDb.upsertInsights(cloudList)
+                        localInsights.value = localDb.getAllInsights()
+                    }
+                    trySend(localInsights.value)
                 }
             awaitClose { listener.remove() }
         }
     }
 
-    suspend fun clearAllTransactionsAndDeltas(uid: String?) {
+    suspend fun clearAllTransactionsAndDeltas(uid: String?) = withContext(Dispatchers.IO) {
+        localDb.clearTransactionsAndDeltas()
         localTransactions.value = emptyList()
         localDeltas.value = emptyList()
-        if (uid == null) return
+        if (uid == null) return@withContext
 
         val userDoc = db.collection("users").document(uid)
         runCatching {
@@ -151,20 +174,22 @@ class FirestoreRepository {
         }
     }
 
-    suspend fun upsertTransactions(uid: String?, items: List<Transaction>): Int {
-        if (items.isEmpty()) return 0
+    suspend fun upsertTransactions(uid: String?, items: List<Transaction>): Int = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext 0
 
-        // Always update local state immediately for snappy UX
-        val mergedMap = LinkedHashMap<String, Transaction>()
-        localTransactions.value.forEach { mergedMap[it.id] = it }
-        val existingIds = mergedMap.keys.toSet()
+        val existingIds = localTransactions.value.map { it.id }.toSet()
         val newItems = items.filter { it.id !in existingIds }
-        items.forEach { mergedMap[it.id] = it }
-        localTransactions.value = mergedMap.values.sortedByDescending { it.timestamp }
 
-        if (uid == null) return newItems.size
+        // 1. Persist to local SQLite FIRST (always survives restarts!)
+        localDb.upsertTransactions(items)
+        localTransactions.value = localDb.getAllTransactions()
+        if (_syncState.value == SyncState.LOCAL_ONLY) {
+            _syncMessage.value = "Local SQLite Saved (${localTransactions.value.size} txns)"
+        }
 
-        // Batch write in chunks of 400 (Firestore batch limit is 500)
+        if (uid == null) return@withContext newItems.size
+
+        // 2. Sync to Cloud Firestore in chunks of 400
         val col = db.collection("users").document(uid).collection("transactions")
         val toWrite = if (newItems.isNotEmpty()) newItems else items
         toWrite.chunked(400).forEach { chunk ->
@@ -178,13 +203,12 @@ class FirestoreRepository {
                 Log.w(TAG, "Batch write failed: ${e.message}")
             }
         }
-        return newItems.size
+        newItems.size
     }
 
-    suspend fun updateTransaction(uid: String?, updated: Transaction) {
-        localTransactions.value = localTransactions.value.map {
-            if (it.id == updated.id) updated else it
-        }
+    suspend fun updateTransaction(uid: String?, updated: Transaction) = withContext(Dispatchers.IO) {
+        localDb.upsertTransactions(listOf(updated))
+        localTransactions.value = localDb.getAllTransactions()
         if (uid != null) {
             runCatching {
                 db.collection("users")
@@ -197,8 +221,9 @@ class FirestoreRepository {
         }
     }
 
-    suspend fun deleteTransaction(uid: String?, txId: String) {
-        localTransactions.value = localTransactions.value.filterNot { it.id == txId }
+    suspend fun deleteTransaction(uid: String?, txId: String) = withContext(Dispatchers.IO) {
+        localDb.deleteTransaction(txId)
+        localTransactions.value = localDb.getAllTransactions()
         if (uid != null) {
             runCatching {
                 db.collection("users")
@@ -212,41 +237,24 @@ class FirestoreRepository {
     }
 
     suspend fun updateTransactionCategory(uid: String?, tx: Transaction, newCategory: String) {
-        val updated = tx.copy(category = newCategory)
-        localTransactions.value = localTransactions.value.map {
-            if (it.id == tx.id) updated else it
-        }
-        if (uid != null) {
-            runCatching {
-                db.collection("users")
-                    .document(uid)
-                    .collection("transactions")
-                    .document(tx.id)
-                    .set(updated.toFirestoreMap(), SetOptions.merge())
-                    .await()
-            }
-        }
+        updateTransaction(uid, tx.copy(category = newCategory))
     }
 
     suspend fun saveDeltasAndInsights(
         uid: String?,
         deltas: List<SpendDelta>,
         insights: List<AgentInsight>
-    ) {
+    ) = withContext(Dispatchers.IO) {
         if (deltas.isNotEmpty()) {
-            val map = LinkedHashMap<String, SpendDelta>()
-            localDeltas.value.forEach { map[it.id] = it }
-            deltas.forEach { map[it.id] = it }
-            localDeltas.value = map.values.sortedByDescending { it.timestamp }
+            localDb.upsertDeltas(deltas)
+            localDeltas.value = localDb.getAllDeltas()
         }
         if (insights.isNotEmpty()) {
-            val map = LinkedHashMap<String, AgentInsight>()
-            localInsights.value.forEach { map[it.id] = it }
-            insights.forEach { map[it.id] = it }
-            localInsights.value = map.values.sortedByDescending { it.timestamp }
+            localDb.upsertInsights(insights)
+            localInsights.value = localDb.getAllInsights()
         }
 
-        if (uid == null) return
+        if (uid == null) return@withContext
 
         val userDoc = db.collection("users").document(uid)
         runCatching {
@@ -263,9 +271,10 @@ class FirestoreRepository {
         }
     }
 
-    suspend fun markDeltaResolved(uid: String?, delta: SpendDelta) {
+    suspend fun markDeltaResolved(uid: String?, delta: SpendDelta) = withContext(Dispatchers.IO) {
         val updated = delta.copy(resolved = true)
-        localDeltas.value = localDeltas.value.map { if (it.id == delta.id) updated else it }
+        localDb.upsertDeltas(listOf(updated))
+        localDeltas.value = localDb.getAllDeltas()
         if (uid != null) {
             runCatching {
                 db.collection("users").document(uid).collection("deltas")

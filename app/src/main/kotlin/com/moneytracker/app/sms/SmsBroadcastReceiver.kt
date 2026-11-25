@@ -37,7 +37,7 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val repo = FirestoreRepository()
+                val repo = FirestoreRepository(context.applicationContext)
                 val uid = repo.ensureSignedIn()
 
                 for ((sender, parts) in grouped) {

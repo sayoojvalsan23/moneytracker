@@ -64,7 +64,7 @@ data class MoneyTrackerUiState(
 
 class MoneyTrackerViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = FirestoreRepository()
+    private val repository = FirestoreRepository(application.applicationContext)
     private val scanner = SmsInboxScanner(application.applicationContext)
     private val localLlm = OnDeviceLlmEngine(application.applicationContext)
 
