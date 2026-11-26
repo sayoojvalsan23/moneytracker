@@ -141,9 +141,9 @@ private fun MoneyTrackerRoot(vm: MoneyTrackerViewModel = viewModel()) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = if (state.isCheckingLocalModel) {
-                        "Checking for Gemini Nano & local AI model..."
+                        "Initializing Private AI..."
                     } else {
-                        "MoneyTracker runs 100% privately on your phone. Download the one-time Qwen 2.5 AI model (~520 MB) to analyze your bank SMS offline."
+                        "Analyze your spending 100% offline. Download the local AI model (~520 MB) to begin."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
