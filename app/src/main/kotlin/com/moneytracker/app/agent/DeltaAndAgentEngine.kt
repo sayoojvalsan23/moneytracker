@@ -192,9 +192,10 @@ object DeltaAndAgentEngine {
         val totalSpent = scopeDebits.sumOf { it.amount }
         val prevSpent = prevMonthDebits.sumOf { it.amount }
 
-        val topCat = scopeDebits.groupBy { it.category }
+        val categories = scopeDebits.groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amount } }
-            .maxByOrNull { it.value }
+        val topCat = categories.filterKeys { it != "Other" }.maxByOrNull { it.value }
+            ?: categories.maxByOrNull { it.value }
 
         val topMerchant = scopeDebits.groupBy { it.merchant }
             .mapValues { (_, list) -> list.sumOf { it.amount } to list.size }
@@ -217,7 +218,11 @@ object DeltaAndAgentEngine {
             append("Total outflow $periodLabel is ${formatInr(totalSpent)} ($momDeltaText). ")
             if (topCat != null && totalSpent > 0) {
                 val share = ((topCat.value / totalSpent) * 100).toInt()
-                append("${topCat.key} leads at ${formatInr(topCat.value)} ($share% of spend). ")
+                if (topCat.key == "Other" && share > 30) {
+                    append("Warning: $share% of spend is uncategorized (Other). ")
+                } else {
+                    append("${topCat.key} leads at ${formatInr(topCat.value)} ($share% of spend). ")
+                }
             }
             append("UPI accounts for $upiShare% of spend volume.")
         }
