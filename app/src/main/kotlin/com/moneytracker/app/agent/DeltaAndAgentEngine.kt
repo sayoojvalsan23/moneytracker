@@ -214,12 +214,11 @@ object DeltaAndAgentEngine {
         }
 
         val analystFinding = buildString {
-            append("Total outflow $periodLabel is ${formatInr(totalSpent)} ($momDeltaText). ")
+            append("Spent ${formatInr(totalSpent)} $periodLabel ($momDeltaText). ")
             if (topCat != null && totalSpent > 0) {
-                val share = ((topCat.value / totalSpent) * 100).toInt()
-                append("${topCat.key} leads at ${formatInr(topCat.value)} ($share% of spend). ")
+                append("Top: ${topCat.key} (${formatInr(topCat.value)}). ")
             }
-            append("UPI accounts for $upiShare% of spend volume.")
+            append("$upiShare% via UPI.")
         }
 
         val smallFrequentLeaks = scopeDebits
@@ -231,29 +230,18 @@ object DeltaAndAgentEngine {
 
         val auditorFinding = buildString {
             val highCount = deltas.count { it.severity == DeltaSeverity.HIGH }
-            if (highCount > 0) {
-                append("Flagged $highCount high-priority delta(s) requiring review. ")
-            }
-            if (recurringCount > 0) {
-                append("Detected $recurringCount recurring charge pattern(s). ")
-            }
+            if (highCount > 0) append("$highCount alerts. ")
+            if (recurringCount > 0) append("$recurringCount subscriptions. ")
             if (smallFrequentLeaks != null) {
-                append("Micro-spend leak: ${smallFrequentLeaks.value.first} small ${smallFrequentLeaks.key} txns added up to ${formatInr(smallFrequentLeaks.value.second)}. ")
+                append("Leak: ${smallFrequentLeaks.value.first} ${smallFrequentLeaks.key} txns (${formatInr(smallFrequentLeaks.value.second)}). ")
             }
-            if (topMerchant != null) {
-                append("Top merchant is ${topMerchant.key} (${formatInr(topMerchant.value.first)} across ${topMerchant.value.second} txns).")
-            }
-        }.ifBlank { "No anomalies or duplicate charges detected in your recent transactions." }
+        }.ifBlank { "No anomalies detected." }
 
         val advisorAction = when {
-            deltas.any { it.kind == DeltaKind.DUPLICATE_CHARGE } ->
-                "Review the possible duplicate charge immediately and raise a bank dispute if both settled."
-            smallFrequentLeaks != null ->
-                "Setting a weekly cap on ${smallFrequentLeaks.key} could save ~${formatInr(smallFrequentLeaks.value.second * 0.25)}/month without hurting essentials."
-            topCat != null ->
-                "Keep an eye on ${topCat.key} (${formatInr(topCat.value)}) and review your $recurringCount recurring charges for any unused subscriptions."
-            else ->
-                "Your spending looks steady. Keep SMS auto-sync enabled to catch real-time spikes automatically."
+            deltas.any { it.kind == DeltaKind.DUPLICATE_CHARGE } -> "Review duplicate charges."
+            smallFrequentLeaks != null -> "Cap ${smallFrequentLeaks.key} to save ~${formatInr(smallFrequentLeaks.value.second * 0.25)}/mo."
+            topCat != null -> "Monitor ${topCat.key} and $recurringCount subscriptions."
+            else -> "Spending is steady."
         }
 
         val overallSeverity = when {
